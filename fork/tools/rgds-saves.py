@@ -107,7 +107,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # --------------------------------------------------------------------------- systems
 
@@ -174,12 +174,10 @@ def nds_split(data):
     """(raw save, DeSmuME footer or b'') of a DS save file."""
     n = len(data)
     if n > 122 and data.endswith(DESMUME_COOKIE):
-        p = struct.unpack_from("<I", data, n - 36)[0]   # the size DeSmuME padded the raw save to
-        # the footer is 122 bytes: a padded size past its start is damaged (it took up to 82 bytes of footer
-        # text as save data, a wrong-sized save a game then calls corrupted)
-        if not (0 < p <= n - 122):
-            p = n - 122
-        return data[:p], data[p:]
+        # DeSmuME writes the save padded to its size, then the 122-byte footer: the raw save is everything before
+        # the last 122 bytes. The padded-size field isn't believed (a damaged one either took up to 82 bytes of
+        # footer text as save data, or cut the save short and took the rest of it for footer).
+        return data[:n - 122], data[n - 122:]
     return data, b""
 
 
@@ -206,7 +204,14 @@ def is_blank(v, sysid):
         return True
     if sysid == "nds" and len(v) < 512:
         return True
-    return v.count(0) == len(v) or v.count(255) == len(v)
+    if v.count(0) == len(v) or v.count(255) == len(v):
+        return True
+    # save memory is a power of two in size; up to 64 bytes after it are an emulator's own (an RTC's time)
+    p = 1 << (len(v).bit_length() - 1)
+    if p >= 512 and 0 < len(v) - p <= 64:
+        head = v[:p]
+        return head.count(0) == p or head.count(255) == p
+    return False
 
 
 def stem_ext(name):
@@ -300,7 +305,7 @@ class LocalFS:
     def write(self, path, data, mtime):
         d = os.path.dirname(path)
         os.makedirs(d, exist_ok=True)
-        tmp = os.path.join(d, ".rgds-tmp-" + os.path.basename(path)[:200])
+        tmp = os.path.join(d, ".rgds-tmp-" + hashlib.sha1(os.fsencode(path)).hexdigest()[:16])
         try:
             with open(tmp, "wb") as f:
                 f.write(data)
@@ -395,9 +400,14 @@ class AdbFS:
         return [posixpath.normpath(x) for x in self.sh(cmd).splitlines() if x]
 
     def read(self, p):
+        # adb exec-out's exit status is 0 whatever cat did: a failed read gave nothing (taken as an empty save) or
+        # cat's error text (taken as the save). The file's size is asked first and the bytes that came must match.
+        st = self.stat(p)
+        if not st:
+            raise Fail("couldn't read %s over adb (no such file?)" % p)
         r = self._run(["exec-out", "cat " + shlex.quote(p)], check=False)
-        if r.returncode != 0:
-            raise Fail("couldn't read %s over adb" % p)
+        if r.returncode != 0 or len(r.stdout) != st[0]:
+            raise Fail("couldn't read %s over adb (%d of %d bytes came)" % (p, len(r.stdout), st[0]))
         return r.stdout
 
     def stat(self, p):
@@ -460,6 +470,7 @@ class Loc:
         self.value = None    # canonical contents: bytes, or {relpath: bytes} for dir
         self.orig = None     # contents exactly as on disk
         self.footer = b""
+        self.keep_footer = True   # rewritten with the footer it had (the hub's own files never get one)
         self.loaded = False
 
     @property
@@ -478,6 +489,9 @@ class Loc:
             self.mtime = mt or self.mtime
         else:
             data = self.fs.read(self.path)
+            # (a read cut short, or a file still being written, is no save to sync)
+            if self.size >= 0 and len(data) != self.size:
+                raise Fail("%s changed size while it was read (%d, then %d bytes)" % (self.path, self.size, len(data)))
             self.orig = data
             if self.fmt == "nds":
                 self.value, self.footer = nds_split(data)
@@ -486,7 +500,8 @@ class Loc:
         self.loaded = True
 
     def encode(self, w):
-        if self.fmt == "nds" and self.footer and self.value is not None and len(self.value) == len(w):
+        if (self.fmt == "nds" and self.keep_footer and self.footer and self.value is not None
+                and len(self.value) == len(w)):
             return w + self.footer
         return w
 
@@ -494,8 +509,9 @@ class Loc:
         if self.fmt == "dir":
             for rel, data in sorted(w.items()):
                 self.fs.write(posixpath.join(self.path, rel), data, mtime)
+            keep = {r.casefold() for r in w}
             for rel in (self.value or {}):
-                if rel not in w:
+                if rel.casefold() not in keep:
                     self.fs.remove(posixpath.join(self.path, rel))
         else:
             self.fs.write(self.path, self.encode(w), mtime)
@@ -617,6 +633,7 @@ class StockOS:
     def _find_nds(self, c):
         fs = self.fs
         self.nds_dir, self.nds_ext, how = None, ".sav", ""
+        self.nds_skip, self.found_nds_dir = False, None
         if self.opts.stock_nds_dir:
             self.nds_dir, how = self._resolve_dir(self.opts.stock_nds_dir), "set with --stock-nds-dir"
         else:
@@ -628,11 +645,21 @@ class StockOS:
                     if ext in (".sav", ".dsv", ".sram") and stem in ds_games:
                         d = hits.setdefault(posixpath.dirname(p), {})
                         d[ext] = d.get(ext, 0) + 1
+            if len(hits) > 1:
+                # (a folder of old saves copied onto the card took over as "the folder with the most", and its
+                # old saves won as "changed on stock"): none is used until it is named
+                c.notes.append("DS saves named like your DS games are in %d folders on the stock card: %s. Name "
+                               "NNDDSS's with --stock-nds-dir (it is remembered); DS saves aren't synced with "
+                               "stock until then." % (len(hits), ", ".join(sorted(hits))))
+                c.info.append("NNDDSS saves: %d candidate folders, none used" % len(hits))
+                self.nds_skip = True
+                return
             if hits:
-                best = max(hits, key=lambda d: (sum(hits[d].values()), -d.count("/")))
+                best = next(iter(hits))
                 self.nds_dir = best
                 self.nds_ext = max(hits[best], key=hits[best].get)
-                how = "found %d DS save(s) there" % sum(hits[best].values())
+                self.found_nds_dir = posixpath.relpath(best, self.root_of(best))
+                how = "found %d DS save(s) there; remembered" % sum(hits[best].values())
             else:
                 for cand in (["save_nds"], ["save", "Roms", "NDS"], ["saves", "NDS"]):
                     for root in self.roots:
@@ -660,13 +687,15 @@ class StockOS:
         if self.opts.stock_psp_dir:
             self.psp_dir = self._resolve_dir(self.opts.stock_psp_dir)
         else:
-            for root in self.roots:
-                for d in fs.find_dirs(root, "SAVEDATA", maxdepth=5, skip={"roms"} | DISCOVERY_SKIP_DIRS):
-                    if posixpath.basename(posixpath.dirname(d)).lower() == "psp":
-                        self.psp_dir = d
-                        break
-                if self.psp_dir:
-                    break
+            cands = [d for root in self.roots
+                     for d in fs.find_dirs(root, "SAVEDATA", maxdepth=5, skip={"roms"} | DISCOVERY_SKIP_DIRS)
+                     if posixpath.basename(posixpath.dirname(d)).lower() == "psp"]
+            if cands:
+                cands.sort(key=lambda d: (d.count("/"), d))
+                self.psp_dir = cands[0]
+                if len(cands) > 1:
+                    c.notes.append("several PSP/SAVEDATA folders on the stock card; using %s (--stock-psp-dir "
+                                   "names another): %s" % (cands[0], ", ".join(cands[1:])))
         if self.psp_dir and fs.isdir(self.psp_dir):
             for sub in fs.listdir(self.psp_dir):
                 p = posixpath.join(self.psp_dir, sub)
@@ -675,24 +704,41 @@ class StockOS:
         c.info.append("PSP saves: " + (self.psp_dir or "no PSP/SAVEDATA folder on the card"))
 
     def targets(self, key, locs, ctx):
+        # every copy the card has, plus the one the emulator that runs the game reads (NNDDSS's folder, PPSSPP's,
+        # RetroArch's saves_RA path): a save only in saves_RA or save/Roms/NDS never reached NNDDSS, which then
+        # made a fresh one that went over the real save as "changed on stock". Each target is looked at (stat)
+        # first, so a file already there is loaded and backed up before it is replaced (a target taken as missing
+        # was overwritten with no backup).
         sysid, game = key
-        if locs:
-            return list(locs), None
-        fs = self.fs
+        fs, out = self.fs, {l.path: l for l in locs}
+
+        def want(p, fmt):
+            if p not in out:
+                out[p] = dir_loc(fs, p) if fmt == "dir" else file_loc(fs, p, fmt)
+
         if sysid == "nds":
+            if self.nds_skip:
+                return [], "NNDDSS's save folder isn't known (several candidates)"
             if self.nds_dir:
-                return [Loc(fs, posixpath.join(self.nds_dir, game + self.nds_ext), "nds")], None
-            return [], "NNDDSS save folder not known yet"
+                want(posixpath.join(self.nds_dir, game + self.nds_ext), "nds")
+            elif not out:
+                return [], "NNDDSS save folder not known yet"
+            return list(out.values()), None
         if sysid == "psp":
             if self.psp_dir:
-                return [Loc(fs, posixpath.join(self.psp_dir, game), "dir")], None
-            return [], "no PSP save folder on the stock card"
+                want(posixpath.join(self.psp_dir, game), "dir")
+            elif not out:
+                return [], "no PSP save folder on the stock card"
+            return list(out.values()), None
         roms = ctx.card.roms.get(key)
         if roms:
             root = self.root_of(roms[0])
             rel = posixpath.relpath(posixpath.dirname(roms[0]), root)
             base = find_child(fs, root, "saves_RA") or posixpath.join(root, "saves_RA")
-            return [Loc(fs, posixpath.join(base, rel, game + ".srm"), "raw")], None
+            want(posixpath.join(base, rel, game + ".srm"), "raw")
+            return list(out.values()), None
+        if out:
+            return list(out.values()), None
         if sysid in self.sysfolders:
             root, folder = self.sysfolders[sysid]
         elif sysid in STOCK_FOLDER:
@@ -701,7 +747,8 @@ class StockOS:
             return [], "stock has no folder for this system"
         base = find_child(fs, root, "saves_RA") or posixpath.join(root, "saves_RA")
         roms_name = posixpath.basename(find_child(fs, root, "roms") or "Roms")
-        return [Loc(fs, posixpath.join(base, roms_name, folder, game + ".srm"), "raw")], None
+        want(posixpath.join(base, roms_name, folder, game + ".srm"), "raw")
+        return list(out.values()), None
 
 
 class BananaOS:
@@ -791,7 +838,7 @@ class BananaOS:
         else:
             if sysid not in BANANA_FLAT and sysid not in self.present and not out:
                 return [], "BananaOS doesn't run this system"
-            others = {s for (s, g) in ctx.all_keys
+            others = {s for (s, g) in set(ctx.all_keys) | set(ctx.card.roms)
                       if g == game and s != sysid and s not in ("nds", "gba", "psp")}
             if others and not out:
                 mine = (sysid, game) in ctx.card.roms
@@ -800,6 +847,9 @@ class BananaOS:
                     return [], "the same name is a %s game too: BananaOS keeps one flat save per name" \
                         % "/".join(sorted(others))
             want("saves", game + ".srm")
+        unsorted = {l.path for l in ctx.card.unsorted}
+        if any(p in unsorted for p in out):
+            return [], "its flat save is shared with another system's game of the same name: left alone"
         return list(out.values()), None
 
 
@@ -940,7 +990,9 @@ class Hub:
             for p, size, mt in self.fs.walk_files(d, maxdepth=1):
                 stem, ext = stem_ext(os.path.basename(p))
                 if ext == want:
-                    items[(sysid, stem)] = Loc(self.fs, p, "raw", size, mt)
+                    loc = Loc(self.fs, p, "nds" if sysid == "nds" else "raw", size, mt)
+                    loc.keep_footer = False
+                    items[(sysid, stem)] = loc
         return items
 
     def loc(self, key):
@@ -997,6 +1049,8 @@ class Hub:
             except FileExistsError:
                 try:
                     pid = int(open(path).read().strip() or 0)
+                    if pid <= 0:
+                        raise ValueError("no pid")
                     os.kill(pid, 0)
                     raise Fail("another rgds-saves (pid %d) is using this hub" % pid)
                 except (ValueError, ProcessLookupError):
@@ -1013,13 +1067,15 @@ class Ctx:
         self.card, self.all_keys, self.opts = card, all_keys, opts
 
 
-def pick_card_value(locs, sysid):
-    """The card's save: the newest copy with data in it (or the newest at all)."""
+def pick_card_value(locs, sysid, base=None):
+    """The card's save: of the copies with data in them (or all), the ones that changed since the last sync, and
+    of those the newest. (By time alone, an untouched copy whose clock ran ahead went over the one just played.)"""
     have = [l for l in locs if l.loaded and l.value is not None]
     if not have:
         return None, None
-    real = [l for l in have if not is_blank(l.value, sysid)]
-    best = max(real or have, key=lambda l: l.mtime)
+    pool = [l for l in have if not is_blank(l.value, sysid)] or have
+    changed = [l for l in pool if vhash(l.value) != base]
+    best = max(changed or pool, key=lambda l: l.mtime)
     return best.value, best
 
 
@@ -1041,7 +1097,8 @@ def label(key):
 
 
 def run_sync(osobj, hub, opts, dry):
-    stamp = time.strftime("%Y%m%d-%H%M%S-") + osobj.name
+    now = time.time()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + ".%06d-" % int(now % 1 * 1e6) + osobj.name
     backed_up = False
     state = hub.state()
     base_of = state.setdefault(osobj.name, {})
@@ -1055,8 +1112,30 @@ def run_sync(osobj, hub, opts, dry):
     skipped = {}
     tag = "[dry run] " if dry else ""
 
+    # the saves kept as unsorted read before anything is written (the copy "kept safe" was read after the sync
+    # had written over it)
+    for l in card.unsorted:
+        try:
+            l.load()
+        except (OSError, Fail) as e:
+            warn("%s: %s" % (l.where(), e))
+
+    # names that differ only in case are one file on FAT and exFAT: those games are left alone (the hub's save of
+    # one went over the card's save of the other, with no backup)
+    folded = {}
+    for k in keys:
+        folded.setdefault((k[0], k[1].casefold()), []).append(k)
+    clash = {k for ks in folded.values() if len(ks) > 1 for k in ks}
+    for ks in folded.values():
+        if len(ks) > 1:
+            warn("%s: the same name in different case; left alone until one of them is renamed"
+                 % " and ".join(label(k) for k in ks))
+
     for key in keys:
         sysid, game = key
+        if key in clash:
+            counts["skip"] += 1
+            continue
         try:
             locs = []
             for l in card.items.get(key, []):
@@ -1064,14 +1143,18 @@ def run_sync(osobj, hub, opts, dry):
                     l.load()
                     locs.append(l)
                 except (OSError, Fail) as e:
-                    warn("can't read %s: %s" % (l.where(), e))
+                    raise Fail("can't read %s, so this game is left as it is: %s" % (l.where(), e))
             hloc = hubitems.get(key)
             if hloc:
                 hloc.load()
-            cv, cl = pick_card_value(locs, sysid)
+            base = base_of.get(label(key))
+            cv, cl = pick_card_value(locs, sysid, base)
             hv = hloc.value if hloc else None
             ch, hh = vhash(cv), vhash(hv)
-            base = base_of.get(label(key))
+            if len({vhash(l.value) for l in locs if l.value is not None and vhash(l.value) != base
+                    and not is_blank(l.value, sysid)}) > 1:
+                warn("%s: two copies on the card both changed since the last sync; the newer is taken, the "
+                     "other is in backups" % label(key))
             conflict = False
             if ch is None and hh is None:
                 continue
@@ -1139,8 +1222,12 @@ def run_sync(osobj, hub, opts, dry):
                 for side, l in writes:
                     if l.exists:
                         hub.backup(stamp, side, l, None if side == "hub" else short_path(osobj, l.path))
-                        backed_up = True
                     l.write(w, wmt)
+                    backed_up = backed_up or l.exists
+                    if side == "hub" and wh == ch:
+                        # the hub now has the card's save: a later write failing on the card mustn't leave the
+                        # record at the old one (it made a spurious conflict that the older save could win)
+                        base_of[label(key)] = wh
             counts[verb] += 1
             if conflict:
                 counts["conflict"] += 1
@@ -1155,6 +1242,9 @@ def run_sync(osobj, hub, opts, dry):
         except (OSError, Fail) as e:
             counts["error"] += 1
             warn("%s: %s" % (label(key), e))
+        finally:
+            if not dry:
+                hub.save_state(state)
 
     # saves BananaOS keeps flat that no system could be put on: kept safe, not synced
     for l in card.unsorted:
@@ -1244,7 +1334,7 @@ def mounted_dirs():
         if len(parts) < 3:
             continue
         mp = re.sub(r"\\(\d{3})", lambda m: chr(int(m.group(1), 8)), parts[1])
-        if re.match(r"^/(run/media/[^/]+|media/[^/]+|media|mnt)/.+", mp) and os.path.isdir(mp):
+        if re.match(r"^/(run/media|media)/[^/]+/[^/]+$", mp) and os.path.isdir(mp):
             out.append(mp)
     return sorted(set(out))
 
@@ -1253,16 +1343,27 @@ def autodetect(osname):
     fs = LocalFS()
     found = []
     for mp in mounted_dirs():
+        if find_child(fs, mp, "android"):        # a GammaOS (Android) card
+            continue
         if osname == "banana" and find_child(fs, mp, "banana"):
             found.append(mp)
-        elif osname == "stock" and find_child(fs, mp, "roms") and not find_child(fs, mp, "banana"):
+        elif (osname == "stock" and find_child(fs, mp, "roms") and not find_child(fs, mp, "banana")
+              and any(find_child(fs, mp, m) for m in ("saves_RA", "save", "save_nds"))):
             found.append(mp)
+    if osname == "stock" and len(found) > 2:
+        raise Fail("%d mounted folders look like stock cards (%s): give the one or two to use"
+                   % (len(found), ", ".join(found)))
     return found
 
 
 # --------------------------------------------------------------------------- main
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(
         prog="rgds-saves.py", formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Sync RG DS Plus saves between stock, BananaOS and GammaOS through a hub on "
@@ -1312,8 +1413,9 @@ def main(argv=None):
     if not paths and opts.os != "gamma":
         paths = autodetect(opts.os)
         if not paths:
-            raise Fail("no mounted %s card found under /run/media, /media or /mnt: mount it "
-                       "(open it in your file manager) or give its folder" % opts.os)
+            raise Fail("no mounted %s card found under /run/media/<you> or /media/<you>: mount it (open it in "
+                       "your file manager) or give its folder%s" % (opts.os, " (a stock card is recognised by "
+                       "its saves_RA/ or save/ folder)" if opts.os == "stock" else ""))
         say("Using %s: %s" % (opts.os, ", ".join(paths)))
         if opts.cmd == "sync" and not dry and not opts.yes:
             if input("Sync these? [y/N] ").strip().lower() not in ("y", "yes"):
@@ -1326,7 +1428,13 @@ def main(argv=None):
     try:
         if changed and not dry:
             hub.save_config(cfg)
-        return run_sync(osobj, hub, opts, dry)
+        code = run_sync(osobj, hub, opts, dry)
+        found = getattr(osobj, "found_nds_dir", None)
+        if found and not dry and not mine.get("stock_nds_dir"):
+            mine["stock_nds_dir"] = found
+            hub.save_config(cfg)
+            say("NNDDSS's save folder (%s) is remembered; --stock-nds-dir changes it." % found)
+        return code
     finally:
         if lockfile and os.path.exists(lockfile):
             os.remove(lockfile)
