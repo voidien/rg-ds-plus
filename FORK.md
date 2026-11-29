@@ -98,12 +98,12 @@ claims to be faster.
   card or the stock system card itself. Before a DS game starts, its save is synced both ways, and again once the
   game ends. Games that ended with no stock card in get synced at the next shutdown with the card in. Replaced
   files go to `banana/stock-saves/backups/`, and the log is `banana/logs/stock-saves.log`. `stock_saves = off` in
-  `banana/settings.conf` turns it off. `stock_nds_dir = <folder>` names NNDDSS's save folder on the stock card once
-  it's known (until then, it looks in `save_nds/`, `save/Roms/NDS/`, `saves/NDS/` and `Roms/NDS/`, then anywhere on
-  the card). DS only, for now.
+  `banana/settings.conf` turns it off. NNDDSS keeps its saves as `save_nnddss/backup/<game>.dsv` on the stock card
+  (DraStic's layout, with DeSmuME's footer); `stock_nds_dir = <folder>` names another folder. DS only, for now.
 - **On the PC (`fork/tools/rgds-saves.py`).** Syncs stock, BananaOS and GammaOS cards through a hub folder, and covers
   RetroArch systems and PSP too. Run `fork/tools/rgds-saves.py --help` for details.
 
-**First check:** make one in-game DS save on stock, then run `fork/tools/rgds-saves.py scan stock` with the card in
-the PC. It prints the folder NNDDSS uses. Put that folder in `stock_nds_dir`, and check that one game loads after its
-first sync each way. The file it replaced is in the backups if it doesn't.
+On the PC, name the folder once: `rgds-saves.py sync stock <card> --stock-nds-dir save_nnddss/backup` (it is
+remembered). Older DraStic-style folders on the card (`save_nds/backup`, `Roms/NDS/backup`) are not synced. The first
+time a game that had no save on stock gets one written there, check that it loads in NNDDSS (NNDDSS's own files
+carry the footer, a new one doesn't).

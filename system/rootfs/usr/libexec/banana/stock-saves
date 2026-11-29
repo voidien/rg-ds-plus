@@ -14,11 +14,15 @@
 # here (saves/nds/<game>.sav, drastic/backup/<game>.dsv) are written together, with one time, so nds-saves (run
 # after this) leaves them as they are.
 #
-# Where NNDDSS (the stock DS emulator) keeps saves isn't documented: settings.conf's stock_nds_dir (a folder on the
-# stock card, e.g. "save_nds") when it is set; else the first of save_nds/, save/Roms/NDS/, saves/NDS/ and Roms/NDS/
-# that has this game's .sav, .dsv or .sram; else any folder on the card that has one (found once, then remembered in
-# banana/stock-saves/nds_dir). A game with no save on the stock card yet gets one only in a folder known that way,
-# or in the first of save_nds/, save/Roms/NDS/ and saves/NDS/ that exists (not beside the games). settings.conf's stock_saves = off turns it all off.
+# Where NNDDSS (the stock DS emulator, DraStic underneath) keeps saves: save_nnddss/backup/<game>.dsv on the ROMS
+# partition, its states in save_nnddss/savestates/ (the owner's card, stock firmware V1.0 + NNDDSS 1.0.2; its .dsv
+# files carry DeSmuME's 122-byte footer). When that folder is there, it is the only one used: other DraStic-style
+# folders on the card (save_nds/backup, Roms/NDS/backup) hold older copies NNDDSS doesn't read. settings.conf's
+# stock_nds_dir names another folder. A card without save_nnddss/backup (another firmware version): the first of
+# save_nds/, save/Roms/NDS/, saves/NDS/ and Roms/NDS/ that has this game's .sav, .dsv or .sram; else any folder on
+# the card that has one (found once, then remembered in banana/stock-saves/nds_dir), never one in several folders.
+# A game with no save there yet gets one in NNDDSS's folder, or the first of save_nds/, save/Roms/NDS/ and
+# saves/NDS/ that exists (not beside the games), with the extension most saves there have. settings.conf's stock_saves = off turns it all off.
 #
 #   stock-saves start <rom> <pid>   sync <rom>'s save, then once more after <pid> (the game) has ended (run-nds)
 #   stock-saves sync <rom>          sync one game's save now
@@ -140,6 +144,7 @@ done_stock() {
 
 # stock_file <game>: the stock side's save for the game ($S, "" when there is none yet), and the folder a new one
 # goes in ($SDIR, "" when no folder is known) with its extension ($SEXT)
+NNDDSS_DIR=save_nnddss/backup
 CANDIDATES="save_nds save/Roms/NDS saves/NDS Roms/NDS"
 # has_save <folder> <game>: the game's save in that folder of the stock card ($S, $SDIR, $SEXT)
 has_save() {
@@ -164,6 +169,10 @@ stock_file() {
     set_dir=${set_dir%/}
     if [ -n "$set_dir" ]; then
         has_save "$set_dir" "$1" || new_in "$set_dir"
+        return 0
+    fi
+    if [ -d "$R/$NNDDSS_DIR" ]; then
+        has_save "$NNDDSS_DIR" "$1" || new_in "$NNDDSS_DIR"
         return 0
     fi
     # (the folders' names have no spaces: the one found is only remembered when it has none)

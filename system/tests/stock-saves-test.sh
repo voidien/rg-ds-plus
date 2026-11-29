@@ -116,6 +116,17 @@ fresh; rmdir "$S/save_nds"; mkdir -p "$S/Roms/NDS"; save "$(SAV)"; cp -p "$(SAV)
 ss sync "/roms/nds/$G.nds"; check "$? $(find "$S" -type f | wc -l | tr -d ' ')" "1 0" "no new save beside the games (Roms/NDS/)"
 save "$S/Roms/NDS/$G.sav"; ss sync "/roms/nds/$G.nds"; check "$(same "$S/Roms/NDS/$G.sav" "$(SAV)")" same "... but one already there is used"
 
+echo "NNDDSS's own folder (save_nnddss/backup, DraStic's layout) is the only one used when it's there"
+fresh; mkdir -p "$S/save_nnddss/backup" "$S/save_nnddss/savestates"
+save "$T/raw" 524288; { cat "$T/raw"; footer 524288; } > "$S/save_nnddss/backup/$G.dsv"
+save "$S/save_nds/backup/$G.dsv" 524410; touch -d '2030-01-01' "$S/save_nds/backup/$G.dsv"   # an older folder's copy, newer
+ss sync "/roms/nds/$G.nds"; check "$(same "$T/raw" "$(SAV)")" same "taken from save_nnddss/backup, not the newer copy elsewhere"
+save "$(SAV)" 524288; cp -p "$(SAV)" "$(DSV)"; touch -d '2031-01-01' "$(SAV)" "$(DSV)"
+ss sync "/roms/nds/$G.nds"
+check "$(head -c 524288 "$S/save_nnddss/backup/$G.dsv" | sha256sum | cut -c1-16) $(wc -c < "$S/save_nnddss/backup/$G.dsv" | tr -d ' ')" "$(sum "$(SAV)") 524410" "played here: written back there, footer kept"
+H="Other Game"; save "$D/saves/nds/$H.sav"; cp -p "$D/saves/nds/$H.sav" "$D/drastic/backup/$H.dsv"
+ss sync "/roms/nds/$H.nds"; check "$(same "$D/saves/nds/$H.sav" "$S/save_nnddss/backup/$H.dsv")" same "a game with no stock save yet: a new .dsv there"
+
 echo "after the game: start, watch and pending"
 fresh; save "$(ST)"
 sleep 3 & P=$!

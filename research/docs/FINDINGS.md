@@ -132,6 +132,14 @@ and Android shims (`libandroid.so`, `libbionic_shim.so`, `libGLESv2_shim.so`,
 which suggests Android DraStic code running through the shims [I]. No license text
 ships with it; treat it as closed source.
 
+Where it keeps things, from the owner's own card (2026-11-29, a listing and `rgds-saves.py scan`, not the image)
+[V]: DraStic's layout under `save_nnddss/` on the ROMS partition: in-game saves as `backup/<game>.dsv` (21 there, the
+newest written that day), states as `savestates/<game>_<slot>.dss` with a `.bmp` picture each. The `.dsv` files
+carry DeSmuME's 122-byte footer (524,410 and 8,314 bytes: 512 KiB and 8 KiB saves + 122). Two other DraStic-style
+folders hold older copies: `save_nds/backup/` (one save, from 2026-10-05) and `Roms/NDS/backup/` (two, 2019 and
+2026-03). Which software wrote those isn't known [?]. PPSSPP's saves are in `.config/ppsspp/PSP/SAVEDATA/` on the
+same partition. Whether NNDDSS reads a `.dsv` written without the footer isn't known yet [?].
+
 ## Not yet examined
 
 `oem`, `userdata`, `ports` and `backup` partitions; the compiled `.dge` helpers
