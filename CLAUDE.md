@@ -77,8 +77,9 @@ One agent per lane at a time. Each lane's first PR is a measurement or a reprodu
    build is installed. Decide this with the owner, together with how versions are named (`VERSION` is upstream's).
 2. **Saves.** `stock-saves` (on the device) and `fork/tools/rgds-saves.py` (on the PC). The open question is where NNDDSS
    keeps its DS saves, and in what format. Find it from the stock image's vendor and rootfs partitions
-   (`research/tools/extract_firmware.py ... --partition vendor --partition rootfs`, then `debugfs -R "rdump / out"`),
-   or from one in-game save the owner makes on stock (`rgds-saves.py scan stock` prints the folder). Then make it the
+   (`research/tools/extract_firmware.py IMG OUT --partition vendor --partition rootfs`, then
+   `research/tools/stock_survey.py SURVEY OUT/rootfs.img OUT/vendor.img`: its "NNDDSS" sections), or from one
+   in-game save the owner makes on stock (`rgds-saves.py scan stock` prints the folder). Then make it the
    default in `stock-saves`. After that: the GBA and other RetroArch systems (stock's `saves_RA/Roms/<SYS>/`).
 3. **Stock reference.** Run `research/tools/dtcompare.py` on the stock device tree (`boot_fdt.bin` from
    `extract_firmware.py`) and BananaOS's (`output/rgds-plus/images/*.dtb`, or the `.update.tar`). Write up every

@@ -7,6 +7,9 @@ fork: see `../FORK.md` and `../CLAUDE.md`); the paths below are relative to this
 - [tools/dtcompare.py](tools/dtcompare.py): compares two device trees area by area (clock steps, thermal,
   regulators, panels and their init commands, battery, keys, peripherals by address), e.g. stock's `boot_fdt.bin`
   against BananaOS's `.dtb` or `.update.tar`: `python3 -I tools/dtcompare.py STOCK BANANA --names stock,banana -o OUT`.
+- [tools/stock_survey.py](tools/stock_survey.py): unpacks the stock rootfs and vendor partitions (debugfs, no root)
+  and lists NNDDSS's files, libraries, save paths and launch scripts, every save-like path in scripts and configs,
+  the power/sleep/lid/battery lines, and the init order: `python3 -I tools/stock_survey.py OUT rootfs.img vendor.img`.
 
 - [HANDOFF.md](HANDOFF.md): current state, what has and hasn't been tested, and next steps (start here).
 - [docs/RESEARCH.md](docs/RESEARCH.md): feasibility report, community landscape, development paths.
