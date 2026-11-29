@@ -53,7 +53,7 @@ Keep this list current. It shows what to look at when a sync conflicts. To see e
 |---|---|---|
 | `system/rootfs/usr/libexec/banana/run-nds` | one line before the `exec`: `stock-saves start "$1" $$` | DS saves synced with a stock card |
 | `system/rootfs/etc/init.d/rcK` | one line after bananad stops: `stock-saves pending` | the same, at shutdown |
-| `system/rootfs/usr/libexec/banana/nds-saves` | the DeSmuME footer's padded size must be at or before the footer's start | bug fix: a damaged footer added up to 82 bytes of footer text to the save (upstream still has it at `5412309`) |
+| `system/rootfs/usr/libexec/banana/nds-saves` | a DeSmuME `.dsv`'s raw save is everything before its last 122 bytes; the footer's padded-size field isn't read | bug fix: a damaged field either added up to 82 bytes of footer text to the save or cut it short (upstream still has it at `5412309`) |
 
 ## Building (Arch)
 

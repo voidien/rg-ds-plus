@@ -24,9 +24,9 @@ ffs() { mkdir -p "${1%/*}"; head -c "${2:-8192}" /dev/zero | tr '\000' '\377' > 
 same() { cmp -s "$1" "$2" && echo same || echo different; }
 sum() { sha256sum < "$1" | cut -c1-16; }
 nbak() { find "$D/banana/stock-saves/backups" -type f 2>/dev/null | wc -l | tr -d ' '; }
-footer() {      # footer <raw bytes>: DeSmuME's 122-byte footer for a save of that size
+footer() {      # footer <padded size> [<raw size>]: DeSmuME's 122-byte footer with those size fields
     printf '|<--Snip above here to create a raw sav by excluding this DeSmuME savedata footer:'
-    for v in "$1" "$1" 1 2 "$1" 0; do printf "\\$(printf %03o $((v & 255)))\\$(printf %03o $((v >> 8 & 255)))\\$(printf %03o $((v >> 16 & 255)))\\$(printf %03o $((v >> 24 & 255)))"; done
+    for v in "${2:-$1}" "$1" 1 2 "${2:-$1}" 0; do printf "\\$(printf %03o $((v & 255)))\\$(printf %03o $((v >> 8 & 255)))\\$(printf %03o $((v >> 16 & 255)))\\$(printf %03o $((v >> 24 & 255)))"; done
     printf '|-DESMUME SAVE-|'
 }
 SAV() { echo "$D/saves/nds/$G.sav"; }
@@ -81,6 +81,17 @@ check "$(head -c 8192 "$S/save_nds/$G.dsv" | sha256sum | cut -c1-16)" "$(sum "$(
 fresh; save "$T/raw"; { cat "$T/raw"; footer 8242; } > "$S/save_nds/$G.dsv"
 ss sync "/roms/nds/$G.nds"; check "$(wc -c < "$(SAV)" | tr -d ' ') $(same "$T/raw" "$(SAV)")" "8192 same" "a damaged footer's size isn't believed: none of the footer comes along"
 
+fresh; save "$T/raw"; { cat "$T/raw"; footer 4096 8192; } > "$S/save_nds/$G.dsv"
+ss sync "/roms/nds/$G.nds"; check "$(wc -c < "$(SAV)" | tr -d ' ') $(same "$T/raw" "$(SAV)")" "8192 same" "... nor one that would cut the save short (4096 of 8192)"
+
+echo "a pulled save gets this system's time, not the stock file's (stock's clock can be far off)"
+fresh; save "$(ST)"; touch -d '2035-01-01' "$(ST)"
+ss sync "/roms/nds/$G.nds"
+# (the stock file is dated 2035: a copy here with its time would be no older than it)
+check "$( [ "$(ST)" -nt "$(SAV)" ] && echo local-time || echo stock-time) $( { [ "$(SAV)" -nt "$(DSV)" ] || [ "$(DSV)" -nt "$(SAV)" ]; } && echo apart || echo together)" "local-time together" "both copies here have one time, this system's"
+sleep 1; save "$(DSV)"                              # DraStic plays it (BusyBox's -nt counts whole seconds)
+out=$(BANANA_ROOT=$D sh "$L/nds-saves" "/roms/nds/$G.nds"); check "$(same "$(DSV)" "$(SAV)")" same "... so the game just played in DraStic is the one nds-saves keeps"
+
 echo "two real saves of different sizes are left alone"
 fresh; save "$(ST)" 8192; save "$(SAV)" 524288; cp -p "$(SAV)" "$(DSV)"
 a=$(sum "$(ST)") b=$(sum "$(SAV)")
@@ -98,6 +109,8 @@ ss sync "/roms/nds/$G.nds"
 check "$(same "$S/apps/nnddss/data/$G.sav" "$(SAV)") $(cat "$D/banana/stock-saves/nds_dir")" "same apps/nnddss/data" "found anywhere on the card (not in a backup folder), and remembered"
 fresh; rmdir "$S/save_nds"; save "$S/backup/$G.sav"; mkdir -p "$S/save/Roms/NDS"
 ss sync "/roms/nds/$G.nds"; check "$(find "$D/saves" -type f 2>/dev/null | wc -l | tr -d ' ')" 0 "a backup folder's copy is never taken for NNDDSS's"
+fresh; rmdir "$S/save_nds"; save "$S/apps/nnddss/$G.sav"; save "$S/old-saves/$G.sav"
+ss sync "/roms/nds/$G.nds"; check "$(find "$D/saves" -type f 2>/dev/null | wc -l | tr -d ' ') $(grep -c 'several folders' "$T/err")" "0 1" "saves for it in two folders: neither taken, and it says to set stock_nds_dir"
 
 fresh; rmdir "$S/save_nds"; mkdir -p "$S/Roms/NDS"; save "$(SAV)"; cp -p "$(SAV)" "$(DSV)"
 ss sync "/roms/nds/$G.nds"; check "$? $(find "$S" -type f | wc -l | tr -d ' ')" "1 0" "no new save beside the games (Roms/NDS/)"
@@ -125,9 +138,11 @@ check "$? $(grep -c . "$D/banana/stock-saves/pending")" "0 1" "start: exit 0, th
 ss pending; check "$(same "$(SAV)" "$(ST)") $(grep -c . "$D/banana/stock-saves/pending")" "same 0" "the card back: pending pushes it"
 
 echo "nds-saves (BananaOS's): a damaged DeSmuME footer's size isn't believed either"
-fresh; save "$T/raw"; { cat "$T/raw"; footer 8242; } > "$(DSV)"
-BANANA_ROOT=$D sh "$L/nds-saves" "/roms/nds/$G.nds" > /dev/null
-check "$(wc -c < "$(SAV)" | tr -d ' ') $(same "$T/raw" "$(SAV)")" "8192 same" "BananaDS's .sav is the raw 8192 bytes"
+for f in 8242 4096 1; do
+    fresh; save "$T/raw"; { cat "$T/raw"; footer $f 8192; } > "$(DSV)"
+    BANANA_ROOT=$D sh "$L/nds-saves" "/roms/nds/$G.nds" > /dev/null
+    check "$(wc -c < "$(SAV)" | tr -d ' ') $(same "$T/raw" "$(SAV)")" "8192 same" "padded-size field $f: BananaDS's .sav is the raw 8192 bytes"
+done
 
 echo "stock_saves = off"
 fresh; save "$(ST)"; echo "stock_saves = off" > "$D/banana/settings.conf"

@@ -59,16 +59,14 @@ blank() {
     return 1
 }
 
-# footer_at <file>: where a DeSmuME footer starts (its padded size), or nothing when the file has none. The footer is
-# 122 bytes; a padded size that would put the raw save's end inside it is taken as damaged and the 122 bytes used
+# footer_at <file>: where a DeSmuME footer starts, or nothing when the file has none. DeSmuME writes the save padded
+# to its size and then the 122-byte footer, so it is always 122 bytes from the end; the footer's own padded-size
+# field isn't believed (a damaged one put footer text into the save, or cut the save short)
 footer_at() {
     _n=$(size "$1")
     [ "$_n" -gt 122 ] || return 0
     [ "$(tail -c 16 "$1")" = "|-DESMUME SAVE-|" ] || return 0
-    _p=$(od -An -tu4 -j $((_n - 36)) -N 4 "$1" 2>/dev/null | tr -d ' \n')
-    case $_p in ''|*[!0-9]*) _p=$((_n - 122)) ;; esac
-    { [ "$_p" -gt 0 ] && [ "$_p" -le $((_n - 122)) ]; } || _p=$((_n - 122))
-    echo "$_p"
+    echo $((_n - 122))
 }
 
 # raw <file> <out>: the save without a DeSmuME footer, checked for size (a card full or pulled mid-copy)
@@ -172,9 +170,16 @@ stock_file() {
     dirs="$(cat "$D/nds_dir" 2>/dev/null) $CANDIDATES"
     for dir in $dirs; do has_save "$dir" "$1" && return 0; done
     # anywhere on the card (not RetroArch's own folders, nor any folder with "backup" in its path)
-    S=$(find "$R" -maxdepth 4 -type f \( -name '*.sav' -o -name '*.dsv' -o -name '*.sram' \) 2>/dev/null |
+    found=$(find "$R" -maxdepth 4 -type f \( -name '*.sav' -o -name '*.dsv' -o -name '*.sram' \) 2>/dev/null |
         grep -v -i -e '/saves_RA/' -e '/states_RA/' -e '/stock-saves/' -e 'backup' |
-        awk -v g="$1" '{ b = $0; sub(/.*\//, "", b); sub(/\.[^.]*$/, "", b); if (b == g) { print; exit } }')
+        awk -v g="$1" '{ b = $0; sub(/.*\//, "", b); sub(/\.[^.]*$/, "", b); if (b == g) print }')
+    # (in two folders or more, e.g. old saves copied onto the card: none is taken for NNDDSS's until it is named)
+    if [ "$(printf '%s\n' "$found" | sed '/^$/d; s|/[^/]*$||' | sort -u | wc -l)" -gt 1 ]; then
+        log "$1: saves for it in several folders on the stock card ($(printf '%s\n' "$found" | sed "s|^$R/||; s|/[^/]*$||" |
+            sort -u | tr '\n' ' ')): set stock_nds_dir to NNDDSS's"
+        S= SDIR=; return 0
+    fi
+    S=$(printf '%s\n' "$found" | sed -n 1p)
     if [ -n "$S" ]; then
         SDIR=${S%/*} SEXT=.${S##*.}
         rel=${SDIR#"$R"/}
@@ -221,8 +226,10 @@ sync_game() {
     else way=push why="changed on both sides; this system's is newer (the other is in backups)"; fi
     ok=0
     if [ $way = pull ]; then
-        if keep "$LSAV" banana && keep "$LDSV" banana && put "$sr" "$LSAV" "$S" && put "$sr" "$LDSV" "$S"; then
-            touch -r "$LSAV" "$LDSV" 2>/dev/null
+        # (this system's time on both, not the stock file's: stock's clock can be hours off, and nds-saves takes
+        # the newer of the two by time, so a copy stamped in the future would later go over one just played)
+        : > "$T/now"
+        if keep "$LSAV" banana && keep "$LDSV" banana && put "$sr" "$LSAV" "$T/now" && put "$sr" "$LDSV" "$T/now"; then
             state_set "$STATE" "$G" "$hs"
             log "$G: stock -> here ($why, $(size "$sr") bytes)"
         else
