@@ -101,7 +101,9 @@ claims to be faster.
   `banana/settings.conf` turns it off. NNDDSS keeps its saves as `save_nnddss/backup/<game>.dsv` on the stock card
   (DraStic's layout, with DeSmuME's footer); `stock_nds_dir = <folder>` names another folder. DS only, for now.
 - **On the PC (`fork/tools/rgds-saves.py`).** Syncs stock, BananaOS and GammaOS cards through a hub folder, and covers
-  RetroArch systems and PSP too. Run `fork/tools/rgds-saves.py --help` for details.
+  RetroArch systems and PSP too. Every sync also backs up that OS's save states to `<hub>/states/` (copy only, earlier
+  versions kept, nothing deleted); `states <os> --restore` puts back what a card is missing. Run
+  `fork/tools/rgds-saves.py --help` for details.
 
 On the PC, name the folder once: `rgds-saves.py sync stock <card> --stock-nds-dir save_nnddss/backup` (it is
 remembered). Older DraStic-style folders on the card (`save_nds/backup`, `Roms/NDS/backup`) are not synced. The first

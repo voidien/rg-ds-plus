@@ -314,5 +314,143 @@ class ReviewRegressions(Cards):
         self.assertEqual(self.sync("stock")[0], 0)
 
 
+class States(Cards):
+    """Save states: backed up to <hub>/states/<os>/<card>/, never synced, never deleted."""
+
+    def hub_state(self, osname, *rel):
+        card = os.path.basename(self.stock if osname == "stock" else self.banana)
+        return os.path.join(self.hub, "states", osname, card, *rel)
+
+    def versions(self, osname):
+        top = os.path.join(self.hub, "states", osname, ".versions")
+        return [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]
+
+    def test_sync_backs_up_states_and_keeps_earlier_versions(self):
+        dss = os.path.join(self.stock, "save_nnddss", "savestates", "Game_0.dss")
+        bmp = os.path.join(self.stock, "save_nnddss", "savestates", "Game_0.bmp")
+        ra = os.path.join(self.stock, "states_RA", "Roms", "GBA", "Emerald.state1")
+        first = real(300000)
+        self.write(dss, first)
+        self.write(bmp, real(1000))
+        self.write(ra, real(5000))
+        _, out, _ = self.sync("stock")
+        self.assertIn("States: 3 new", out)
+        self.assertEqual(self.read(self.hub_state("stock", "save_nnddss", "savestates", "Game_0.dss")), first)
+        self.assertEqual(self.read(self.hub_state("stock", "states_RA", "Roms", "GBA", "Emerald.state1")),
+                         self.read(ra))
+        _, out, _ = self.sync("stock")
+        self.assertIn("0 new, 0 changed", out)
+        second = real(300000)
+        self.write(dss, second, os.path.getmtime(dss) + 0.5)     # same size, half a second later
+        _, out, _ = self.sync("stock")
+        self.assertIn("1 changed", out)
+        self.assertEqual(self.read(self.hub_state("stock", "save_nnddss", "savestates", "Game_0.dss")), second)
+        self.assertEqual([self.read(v) for v in self.versions("stock")], [first])
+        # gone from the card: still in the hub
+        os.remove(dss)
+        self.sync("stock")
+        self.assertEqual(self.read(self.hub_state("stock", "save_nnddss", "savestates", "Game_0.dss")), second)
+
+    def test_same_state_with_another_time_isnt_a_new_version(self):
+        dss = os.path.join(self.stock, "save_nnddss", "savestates", "Game_0.dss")
+        self.write(dss, real(5000))
+        self.sync("stock")
+        os.utime(dss, (time.time() + 3600,) * 2)        # a time zone change on a FAT card
+        _, out, _ = self.sync("stock")
+        self.assertIn("0 changed", out)
+        self.assertEqual(self.versions("stock"), [])
+
+    def test_banana_states(self):
+        st = os.path.join(self.banana, "states", "nds", "Game.ml1")
+        dr = os.path.join(self.banana, "drastic", "savestates", "Game.resume.dss")
+        self.write(st, real(4000))
+        self.write(dr, real(4000))
+        _, out, _ = self.sync("banana")
+        self.assertIn("States: 2 new", out)
+        self.assertEqual(self.read(self.hub_state("banana", "states", "nds", "Game.ml1")), self.read(st))
+        self.assertEqual(self.read(self.hub_state("banana", "drastic", "savestates", "Game.resume.dss")),
+                         self.read(dr))
+
+    def test_restore_puts_back_only_what_is_missing(self):
+        a = os.path.join(self.stock, "save_nnddss", "savestates", "A_0.dss")
+        b = os.path.join(self.stock, "save_nnddss", "savestates", "B_0.dss")
+        self.write(a, real(2000))
+        self.write(b, real(2000))
+        self.sync("stock")
+        saved_a = self.read(a)
+        os.remove(a)                                     # the card formatted, say
+        newer_b = real(2000)
+        self.write(b, newer_b)                           # and B played since
+        code, out, _ = self.run_tool("states", "stock", self.stock, "--restore", "-y")
+        self.assertEqual(code, 0)
+        self.assertIn("1 copied back", out)
+        self.assertEqual(self.read(a), saved_a)
+        self.assertEqual(self.read(b), newer_b)
+
+    def test_no_states_and_dry_run_copy_nothing(self):
+        self.write(os.path.join(self.stock, "save_nnddss", "savestates", "A_0.dss"), real(2000))
+        self.run_tool("sync", "stock", self.stock, "-y", "--no-states")
+        self.assertFalse(os.path.exists(os.path.join(self.hub, "states")))
+        _, out, _ = self.run_tool("states", "stock", self.stock, "--dry-run")
+        self.assertIn("[dry run] States: 1 new", out)
+        self.assertFalse(os.path.exists(os.path.join(self.hub, "states")))
+
+    def test_states_command_alone(self):
+        self.write(os.path.join(self.stock, "save_nnddss", "savestates", "A_0.dss"), real(2000))
+        code, out, _ = self.run_tool("states", "stock", self.stock)
+        self.assertEqual(code, 0)
+        self.assertIn("States: 1 new", out)
+        self.assertFalse(os.path.exists(os.path.join(self.hub, "saves")), "states alone touches no saves")
+        code, out, _ = self.run_tool("hub")
+        self.assertIn("states from stock: 1 file(s)", out)
+
+    def test_gamma_folders_and_states_beside_games(self):
+        g = os.path.join(self.tmp.name, "gamma")
+        self.write(os.path.join(g, "ROMs", "gba", "Emerald.gba"), b"rom")
+        self.write(os.path.join(g, "ROMs", "gba", "Emerald.state"), real(3000))
+        self.write(os.path.join(g, "drastic-nano", "savestates", "Game_0.dss"), real(3000))
+        self.write(os.path.join(g, "drastic-nano", "saves", "x.txt"), b"not a state")
+        code, out, _ = self.run_tool("states", "gamma", g)
+        self.assertEqual(code, 0)
+        self.assertIn("States: 2 new", out)
+        self.assertTrue(os.path.exists(os.path.join(self.hub, "states", "gamma", "gamma", "ROMs", "gba",
+                                                    "Emerald.state")))
+
+
+    def test_gamma_over_adb_backup_and_restore(self):
+        # GammaOS reached over adb (tests/fake_adb.py: /sdcard mapped to a folder here)
+        dev = os.path.join(self.tmp.name, "device")
+        sd = os.path.join(dev, "sdcard")
+        bindir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(bindir)
+        os.symlink(os.path.join(HERE, "fake_adb.py"), os.path.join(bindir, "adb"))
+        self.write(os.path.join(sd, "ROMs", "gba", "Emerald.gba"), b"rom")
+        beside = os.path.join(sd, "ROMs", "gba", "Emerald.state")
+        dss = os.path.join(sd, "drastic-nano", "savestates", "Game_0.dss")
+        self.write(beside, real(3000))
+        self.write(dss, real(70000))
+        env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "FAKE_ADB_ROOT": dev}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            code, out, err = self.run_tool("states", "gamma")
+            self.assertEqual(code, 0, err)
+            self.assertIn("States: 2 new", out)
+            kept = os.path.join(self.hub, "states", "gamma", "sdcard", "drastic-nano", "savestates", "Game_0.dss")
+            self.assertEqual(self.read(kept), self.read(dss))
+            saved = self.read(dss)
+            os.remove(dss)
+            code, out, err = self.run_tool("states", "gamma", "--restore", "-y")
+            self.assertEqual(code, 0, err)
+            self.assertIn("1 copied back", out)
+            self.assertEqual(self.read(dss), saved)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

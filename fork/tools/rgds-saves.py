@@ -29,6 +29,8 @@ USAGE
   rgds-saves.py sync stock              # copy
   rgds-saves.py sync banana /run/media/$USER/BANANA
   rgds-saves.py sync gamma              # over adb
+  rgds-saves.py states stock            # back up save states only (sync does it too)
+  rgds-saves.py states banana --restore # put states missing from a card back on it
   rgds-saves.py hub                     # what the hub holds
 
   With no paths, stock and banana use the cards your desktop has mounted under
@@ -81,9 +83,21 @@ TURN OFF AUTO-LOADED STATES
   saves to stock, check that one game loads. The file it replaced is in
   backups/ if not.
 
+SAVE STATES
+  Every sync also backs up that OS's save states (and resume points) into
+  <hub>/states/<os>/<card>/, at the same paths as on the card: stock's
+  save_nnddss/savestates, states_RA and PPSSPP's PPSSPP_STATE; BananaOS's
+  states/ and drastic/savestates; GammaOS's DraStic, melonDS and PPSSPP state
+  folders and RetroArch's states beside the games. Only new and changed ones
+  are copied. A changed one's earlier copy moves to states/<os>/.versions/
+  first, and a state deleted from the card stays in the hub: nothing there is
+  ever deleted (remove old .versions folders yourself when space matters).
+  "states --restore" puts back the states a card is missing, never over one it
+  has. States are backed up, not synced: an emulator can't read another's.
+  --no-states skips them for one sync.
+
 LIMITS
-  Save states, resume points and RetroArch's auto states are not synced:
-  emulators can't read each other's states. N64 on GammaOS (standalone
+  Save states aren't synced between OSes (see SAVE STATES). N64 on GammaOS (standalone
   Mupen64Plus) and 3DS are left alone. Different cores for one system on two
   OSes (e.g. pcsx_rearmed vs another PS1 core) usually share .srm formats, but
   not always.
@@ -107,7 +121,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 
 # --------------------------------------------------------------------------- systems
 
@@ -336,6 +350,33 @@ class LocalFS:
     def remove(self, p):
         os.remove(p)
 
+    def copy_out(self, src, dst, size, mtime):
+        """src on this card to dst on this PC, whole or not at all, with src's time."""
+        _copy_local(src, dst, size, mtime)
+
+    def copy_in(self, src, dst, mtime):
+        """src on this PC to dst on this card, whole or not at all (never over an existing file: the caller checks)."""
+        _copy_local(src, dst, os.path.getsize(src), mtime)
+
+
+def _copy_local(src, dst, size, mtime):
+    d = os.path.dirname(dst)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, ".rgds-tmp-" + hashlib.sha1(os.fsencode(dst)).hexdigest()[:16])
+    try:
+        shutil.copyfile(src, tmp)
+        if os.path.getsize(tmp) != size:
+            raise Fail("%s changed size while it was copied" % src)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    if mtime:
+        try:
+            os.utime(dst, (mtime, mtime))
+        except OSError:
+            pass
+
 
 class AdbFS:
     """The handheld's storage over adb, with the same calls as LocalFS."""
@@ -441,6 +482,28 @@ class AdbFS:
 
     def remove(self, p):
         self.sh("rm -f %s" % shlex.quote(p))
+
+    def copy_out(self, src, dst, size, mtime):
+        d = os.path.dirname(dst)
+        os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, ".rgds-tmp-" + hashlib.sha1(os.fsencode(dst)).hexdigest()[:16])
+        try:
+            r = self._run(["pull", src, tmp], check=False)
+            if r.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) != size:
+                raise Fail("couldn't copy %s over adb" % src)
+            os.replace(tmp, dst)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        if mtime:
+            os.utime(dst, (mtime, mtime))
+
+    def copy_in(self, src, dst, mtime):
+        self.sh("mkdir -p %s" % shlex.quote(posixpath.dirname(dst)))
+        self._run(["push", src, dst])
+        st = self.stat(dst)
+        if not st or st[0] != os.path.getsize(src):
+            raise Fail("copy over adb didn't stick: " + dst)
 
     def storage_roots(self):
         roots = ["/sdcard"]
@@ -1347,7 +1410,169 @@ def run_hub(hub):
     bdir = os.path.join(hub.root, "backups")
     runs = hub.fs.listdir(bdir)
     say("  backups: %d run(s)%s" % (len(runs), (", newest " + runs[-1]) if runs else ""))
+    sdir = os.path.join(hub.root, "states")
+    for name in hub.fs.listdir(sdir):
+        files = hub.fs.walk_files(os.path.join(sdir, name))
+        cur = [f for f in files if "/.versions/" not in f[0].replace(os.sep, "/")]
+        say("  states from %s: %d file(s), %.1f MB, plus %d earlier version(s)" % (
+            name, len(cur), sum(f[1] for f in cur) / 1e6, len(files) - len(cur)))
     return 0
+
+
+# --------------------------------------------------------------------------- save states: backed up, never synced
+
+# each OS's state folders, relative to a card (or GammaOS's storage), found without regard to case
+STATE_DIRS = {
+    "stock": ["save_nnddss/savestates", "save_nds/savestates", "Roms/NDS/savestates", "states_RA",
+              ".config/ppsspp/PSP/PPSSPP_STATE"],
+    "banana": ["states", "drastic/savestates"],
+    "gamma": ["drastic-nano/savestates", "melonds-nano/states", "melonds-nano/savestates", "PSP/PPSSPP_STATE",
+              "RetroArch/states"],
+}
+# GammaOS's RetroArch keeps states beside the games
+STATE_BESIDE_GAMES = re.compile(r"\.state(\d+|\.auto)?(\.png)?$", re.I)
+
+
+def state_roots(osobj):
+    if isinstance(osobj, BananaOS):
+        return [osobj.data]
+    if isinstance(osobj, GammaOS):
+        return list(osobj.storage)
+    return list(osobj.roots)
+
+
+def root_name(root):
+    return posixpath.basename(root.rstrip("/")) or "card"
+
+
+def state_files(osobj):
+    """[(card root, path, size, mtime)] of every save state on the card(s)."""
+    fs, out, seen = osobj.fs, [], set()
+    roots = state_roots(osobj)
+    for root in roots:
+        for rel in STATE_DIRS[osobj.name]:
+            d = find_path(fs, root, rel.split("/"))
+            if not d or d in seen:
+                continue
+            seen.add(d)
+            for p, size, mt in fs.walk_files(d):
+                out.append((root, p, size, mt))
+    for rd in getattr(osobj, "romdirs", []):
+        root = max((r for r in roots if rd == r or rd.startswith(r.rstrip("/") + "/")), key=len, default=None)
+        if root is None:
+            continue
+        for p, size, mt in fs.walk_files(rd, skip=ROM_SKIP_DIRS):
+            if STATE_BESIDE_GAMES.search(posixpath.basename(p)):
+                out.append((root, p, size, mt))
+    return out
+
+
+def same_file(a, b):
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(1 << 20), fb.read(1 << 20)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def backup_states(osobj, hub, dry=False, verbose=False):
+    """Every state on the card copied to <hub>/states/<os>/<card>/<its path on the card>. Unchanged ones are
+    skipped; a changed one's previous copy is moved to states/<os>/.versions/<when>/ first. Nothing is deleted:
+    a state gone from the card stays in the hub. Returns the number of errors."""
+    base = os.path.join(hub.root, "states", osobj.name)
+    now = time.time()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + ".%06d" % int(now % 1 * 1e6)
+    tag = "[dry run] " if dry else ""
+    n = {"new": 0, "changed": 0, "same": 0, "error": 0}
+    for root, p, size, mt in state_files(osobj):
+        rel = posixpath.relpath(p, root)
+        name = root_name(root)
+        dst = os.path.join(base, name, *rel.split("/"))
+        try:
+            st = os.stat(dst)
+        except FileNotFoundError:
+            st = None
+        # unchanged: the same size and time as the copy made last time (to 10 ms; a FAT card keeps times to 2 s,
+        # so a state rewritten within 2 s of the last backup is only caught at its next change)
+        if st and st.st_size == size and abs(st.st_mtime - mt) < 0.01:
+            n["same"] += 1
+            continue
+        if dry:
+            n["changed" if st else "new"] += 1
+            if verbose:
+                say("%sstate  %s/%s  (%s)" % (tag, name, rel, "changed" if st else "new"))
+            continue
+        staged = os.path.join(os.path.dirname(dst), ".rgds-tmp-new-" + hashlib.sha1(os.fsencode(dst)).hexdigest()[:12])
+        try:
+            osobj.fs.copy_out(p, staged, size, mt)
+            if st and same_file(staged, dst):
+                # the same state with another time (a FAT card's clock, or a time zone change): no new version
+                os.remove(staged)
+                os.utime(dst, (mt, mt))
+                n["same"] += 1
+                continue
+            if st:
+                old = os.path.join(base, ".versions", stamp, name, *rel.split("/"))
+                os.makedirs(os.path.dirname(old), exist_ok=True)
+                os.replace(dst, old)
+            os.replace(staged, dst)
+            n["changed" if st else "new"] += 1
+            if verbose:
+                say("state  %s/%s  (%s)" % (name, rel, "changed: the old one kept" if st else "new"))
+        except (OSError, Fail) as e:
+            n["error"] += 1
+            warn("state %s: %s" % (p, e))
+        finally:
+            if os.path.exists(staged):
+                os.remove(staged)
+    say("%sStates: %d new, %d changed (the earlier copies kept in %s), %d unchanged%s" % (
+        tag, n["new"], n["changed"], os.path.join(base, ".versions"), n["same"],
+        ", %d error(s)" % n["error"] if n["error"] else ""))
+    return n["error"]
+
+
+def restore_states(osobj, hub, dry=False, verbose=False):
+    """The hub's states copied back onto the card where the card doesn't have them (after a card was formatted,
+    say). A state already on the card is never replaced. Returns the number of errors."""
+    base = os.path.join(hub.root, "states", osobj.name)
+    roots = state_roots(osobj)
+    by_name = {root_name(r): r for r in roots}
+    tag = "[dry run] " if dry else ""
+    n = {"restored": 0, "there": 0, "error": 0}
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if name.startswith("."):
+            continue
+        root = by_name.get(name) or (roots[0] if len(roots) == 1 else None)
+        if root is None:
+            warn("the hub has states from a card folder called %s; none of the folders given is: skipped" % name)
+            continue
+        top = os.path.join(base, name)
+        for dirpath, _, files in os.walk(top):
+            for f in sorted(files):
+                if f.startswith(".rgds-tmp-"):
+                    continue
+                src = os.path.join(dirpath, f)
+                rel = os.path.relpath(src, top).replace(os.sep, "/")
+                dst = posixpath.join(root, rel)
+                if osobj.fs.exists(dst):
+                    n["there"] += 1
+                    continue
+                if verbose or dry:
+                    say("%srestore  %s" % (tag, dst))
+                if dry:
+                    n["restored"] += 1
+                    continue
+                try:
+                    osobj.fs.copy_in(src, dst, os.path.getmtime(src))
+                    n["restored"] += 1
+                except (OSError, Fail) as e:
+                    n["error"] += 1
+                    warn("restore %s: %s" % (dst, e))
+    say("%sStates: %d copied back to the card, %d already there (left as they are)%s" % (
+        tag, n["restored"], n["there"], ", %d error(s)" % n["error"] if n["error"] else ""))
+    return n["error"]
 
 
 # --------------------------------------------------------------------------- mounts
@@ -1400,9 +1625,10 @@ def main(argv=None):
                     "this PC.", epilog=__doc__)
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for cmd in ("scan", "sync"):
-        p = sub.add_parser(cmd, help="show what's on a card" if cmd == "scan" else
-                           "sync one OS's saves with the hub")
+    helps = {"scan": "show what's on a card", "sync": "sync one OS's saves with the hub (and back up its states)",
+             "states": "back up one OS's save states to the hub (--restore: put missing ones back)"}
+    for cmd in ("scan", "sync", "states"):
+        p = sub.add_parser(cmd, help=helps[cmd])
         p.add_argument("os", choices=sorted(OSES))
         p.add_argument("paths", nargs="*", help="mounted card folders (default: find them)")
         p.add_argument("--hub", default=os.environ.get("RGDS_HUB", "~/RG-DS-Saves"))
@@ -1412,11 +1638,16 @@ def main(argv=None):
         p.add_argument("--gamma-drastic-dir", help="DraStic Nano data folder if you moved it")
         p.add_argument("--gamma-melonds-dir", help="melonDS Nano data folder if you moved it")
         p.add_argument("-v", "--verbose", action="store_true")
-        if cmd == "sync":
+        if cmd in ("sync", "states"):
             p.add_argument("-n", "--dry-run", action="store_true", help="show, don't copy")
             p.add_argument("-y", "--yes", action="store_true", help="don't ask about found cards")
+        if cmd == "sync":
             p.add_argument("--all", action="store_true",
                            help="gamma: copy RetroArch saves even for games not on the device")
+            p.add_argument("--no-states", action="store_true", help="don't back up the save states this time")
+        if cmd == "states":
+            p.add_argument("--restore", action="store_true",
+                           help="copy the hub's states back where the card doesn't have them (never over one)")
     p = sub.add_parser("hub", help="list what the hub holds")
     p.add_argument("--hub", default=os.environ.get("RGDS_HUB", "~/RG-DS-Saves"))
     opts = ap.parse_args(argv)
@@ -1447,8 +1678,10 @@ def main(argv=None):
                        "your file manager) or give its folder%s" % (opts.os, " (a stock card is recognised by "
                        "its saves_RA/ or save/ folder)" if opts.os == "stock" else ""))
         say("Using %s: %s" % (opts.os, ", ".join(paths)))
-        if opts.cmd == "sync" and not dry and not opts.yes:
-            if input("Sync these? [y/N] ").strip().lower() not in ("y", "yes"):
+        writes_card = opts.cmd == "sync" or getattr(opts, "restore", False)
+        if writes_card and not dry and not opts.yes:
+            if input("%s these? [y/N] " % ("Sync" if opts.cmd == "sync" else "Restore states to")
+                     ).strip().lower() not in ("y", "yes"):
                 return 1
     osobj = OSES[opts.os](paths, opts)
 
@@ -1458,7 +1691,16 @@ def main(argv=None):
     try:
         if changed and not dry:
             hub.save_config(cfg)
+        if opts.cmd == "states":
+            if isinstance(osobj, GammaOS):
+                osobj.scan(set())            # (its ROM folders, where RetroArch keeps states beside the games)
+            if opts.restore:
+                return 1 if restore_states(osobj, hub, dry, opts.verbose) else 0
+            return 1 if backup_states(osobj, hub, dry, opts.verbose) else 0
         code = run_sync(osobj, hub, opts, dry)
+        if not opts.no_states:
+            if backup_states(osobj, hub, dry, opts.verbose):
+                code = 1
         found = getattr(osobj, "found_nds_dir", None)
         if found and not dry and not mine.get("stock_nds_dir"):
             mine["stock_nds_dir"] = found
