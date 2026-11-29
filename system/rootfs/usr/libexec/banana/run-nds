@@ -29,6 +29,9 @@ case $want in
 bananads|superdrastic) ;;
 *) want=superdrastic ;;
 esac
+# (rg-ds-plus) the stock OS's save for this game, when a stock card is in the second slot: synced now, and again
+# once this process (the emulator, after the exec below) has ended (stock-saves)
+[ -x /usr/libexec/banana/stock-saves ] && /usr/libexec/banana/stock-saves start "$1" $$
 case $want in
 bananads) exec /usr/libexec/banana/run-bananads "$1" ;;
 *) exec /usr/libexec/banana/run-drastic "$1" ;;

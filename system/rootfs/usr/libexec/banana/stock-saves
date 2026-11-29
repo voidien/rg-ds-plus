@@ -1,0 +1,328 @@
+#!/bin/sh
+# (rg-ds-plus) The stock Anbernic OS's DS saves kept in step with this system's, on the handheld, no computer needed.
+# The stock OS's card goes in the second slot: either its games card (a two-card stock setup's TF2, FAT32 or exFAT,
+# mounted at /run/sd2 by sd2) or the stock system card itself (its ROMS partition, mounted here at
+# /run/banana/stock-roms only while a sync runs, so the card can come out any time the menu is up).
+#
+# Before a DS game starts (run-nds), its save is synced both ways; once the game has ended, again. A three-way rule
+# decides, the same one as the computer's rgds-saves.py: this system remembers the save as it was at the last sync
+# (banana/stock-saves/state), so the side that changed since wins whatever the clocks say; changed on both sides, the
+# newer file wins; an empty save (under 512 bytes, or all 0x00 or 0xFF: what an emulator makes before the game has
+# saved) never goes over one with something in it. Every file it replaces is copied first to
+# banana/stock-saves/backups/<when>/ (never pruned: DS saves are small). Saves are compared raw: a DeSmuME footer on
+# the stock side's file is left off for the comparison and kept when that file is rewritten. Both DS emulators' files
+# here (saves/nds/<game>.sav, drastic/backup/<game>.dsv) are written together, with one time, so nds-saves (run
+# after this) leaves them as they are.
+#
+# Where NNDDSS (the stock DS emulator) keeps saves isn't documented: settings.conf's stock_nds_dir (a folder on the
+# stock card, e.g. "save_nds") when it is set; else the first of save_nds/, save/Roms/NDS/, saves/NDS/ and Roms/NDS/
+# that has this game's .sav, .dsv or .sram; else any folder on the card that has one (found once, then remembered in
+# banana/stock-saves/nds_dir). A game with no save on the stock card yet gets one only in a folder known that way,
+# or in the first of those folders that exists. settings.conf's stock_saves = off turns it all off.
+#
+#   stock-saves start <rom> <pid>   sync <rom>'s save, then once more after <pid> (the game) has ended (run-nds)
+#   stock-saves sync <rom>          sync one game's save now
+#   stock-saves pending             sync the games played since their last sync (rcK, at shutdown)
+#   stock-saves status              where the stock card and its DS saves are, and the games waiting for a sync
+# For the tests (system/tests/stock-saves-test.sh): BANANA_ROOT (the data partition), STOCK_ROOT (the stock card's
+# folder: no card looked for or mounted), BANANA_RUN (/run/banana), NDS_SAVES (the nds-saves to run).
+DATA=${BANANA_ROOT:-/data}
+RUN=${BANANA_RUN:-/run/banana}
+SD2=${STOCK_SD2:-/run/sd2}
+NDS_SAVES=${NDS_SAVES:-/usr/libexec/banana/nds-saves}
+D=$DATA/banana/stock-saves
+STATE=$D/state
+PEND=$D/pending
+MNT=$RUN/stock-roms
+LOGF=$DATA/banana/logs/stock-saves.log
+TAB=$(printf '\t')
+
+log() {
+    echo "stock-saves: $*" >&2
+    mkdir -p "${LOGF%/*}" 2>/dev/null && echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOGF" 2>/dev/null
+}
+
+setting() {
+    v=$(sed -n "s/^ *$1 *= *//p" "$DATA/banana/settings.conf" 2>/dev/null | tail -n 1 | tr -d '\r')
+    echo "${v:-$2}"
+}
+
+size() { if [ -f "$1" ]; then wc -c < "$1" | tr -d ' '; else echo 0; fi; }
+hash() { sha256sum < "$1" | cut -c1-64; }
+
+# blank <file>: no save in it (none, under 512 bytes, or nothing but 0x00 or 0xFF)
+blank() {
+    [ -f "$1" ] || return 0
+    [ "$(size "$1")" -ge 512 ] || return 0
+    [ -z "$(tr -d '\000' < "$1" | head -c 1)" ] && return 0
+    [ -z "$(tr -d '\377' < "$1" | head -c 1)" ] && return 0
+    return 1
+}
+
+# footer_at <file>: where a DeSmuME footer starts (its padded size), or nothing when the file has none. The footer is
+# 122 bytes; a padded size that would put the raw save's end inside it is taken as damaged and the 122 bytes used
+footer_at() {
+    _n=$(size "$1")
+    [ "$_n" -gt 122 ] || return 0
+    [ "$(tail -c 16 "$1")" = "|-DESMUME SAVE-|" ] || return 0
+    _p=$(od -An -tu4 -j $((_n - 36)) -N 4 "$1" 2>/dev/null | tr -d ' \n')
+    case $_p in ''|*[!0-9]*) _p=$((_n - 122)) ;; esac
+    { [ "$_p" -gt 0 ] && [ "$_p" -le $((_n - 122)) ]; } || _p=$((_n - 122))
+    echo "$_p"
+}
+
+# raw <file> <out>: the save without a DeSmuME footer, checked for size (a card full or pulled mid-copy)
+raw() {
+    _f=$(footer_at "$1")
+    if [ -n "$_f" ]; then head -c "$_f" "$1" > "$2" && [ "$(size "$2")" = "$_f" ]
+    else cat "$1" > "$2" && [ "$(size "$2")" = "$(size "$1")" ]; fi
+}
+
+# put <src> <dst> <ref>: dst replaced by src as a whole or not at all, with ref's time
+put() {
+    mkdir -p "${2%/*}" || return 1
+    cat "$1" > "$2.new" && [ "$(size "$2.new")" = "$(size "$1")" ] && mv -f "$2.new" "$2" ||
+        { rm -f "$2.new"; return 1; }
+    touch -r "$3" "$2" 2>/dev/null
+    return 0
+}
+
+# keep <file> <side>: a copy in this run's backups before it is replaced
+keep() {
+    [ -f "$1" ] || return 0
+    _b="$D/backups/$STAMP/$2/${1##*/}"
+    mkdir -p "${_b%/*}" && cp -p "$1" "$_b" && [ "$(size "$_b")" = "$(size "$1")" ]
+}
+
+state_get() { awk -F "$TAB" -v g="$1" '$1 == g { h = $2 } END { print h }' "$2" 2>/dev/null; }
+# state_set <file> <game> [<value>]: the game's line replaced (or removed with no value)
+state_set() {
+    mkdir -p "$D"
+    {
+        awk -F "$TAB" -v g="$2" '$1 != g' "$1" 2>/dev/null
+        if [ -n "$3" ]; then printf '%s\t%s\n' "$2" "$3"; fi
+    } > "$1.new" && mv -f "$1.new" "$1"
+}
+
+# the stock card: its folder in $R ("" when there is none), mounted here when it is a stock system card
+R= MOUNTED=
+find_stock() {
+    R=
+    if [ -n "$STOCK_ROOT" ]; then [ -d "$STOCK_ROOT" ] && R=$STOCK_ROOT; return 0; fi
+    s=$(setting stock_root "")
+    if [ -n "$s" ] && [ -d "$s" ]; then R=$s; return 0; fi
+    # the games card of a two-card stock setup, in the second slot: stock's save folders on it, and no banana/
+    if mountpoint -q "$SD2" 2>/dev/null && [ ! -d "$SD2/banana" ] &&
+        { [ -d "$SD2/save" ] || [ -d "$SD2/saves_RA" ] || [ -d "$SD2/save_nds" ]; }; then
+        R=$SD2; return 0
+    fi
+    # the stock system card in the second slot: a partition called ROMS (Anbernic's GPT), FAT32
+    data_disk=$(sed -n 's|^/dev/\(mmcblk[0-9]*\)p[0-9]* /data .*|\1|p' /proc/mounts | head -n 1)
+    for d in /sys/class/block/mmcblk[0-9]; do
+        [ -e "$d" ] || continue
+        n=${d##*/}
+        [ "$n" = "$data_disk" ] && continue
+        for p in "$d/$n"p*; do
+            grep -qx 'PARTNAME=ROMS' "$p/uevent" 2>/dev/null || continue
+            mkdir -p "$MNT"
+            if mountpoint -q "$MNT" || mount -t vfat -o rw,noatime,utf8,fmask=0000,dmask=0000 "/dev/${p##*/}" "$MNT" 2>/dev/null ||
+                mount -t exfat -o rw,noatime,fmask=0000,dmask=0000 "/dev/${p##*/}" "$MNT" 2>/dev/null; then
+                MOUNTED=1; R=$MNT; return 0
+            fi
+            log "the stock card's ROMS partition (/dev/${p##*/}) couldn't be mounted"
+        done
+    done
+    return 0
+}
+
+done_stock() {
+    [ -n "$R" ] && sync
+    if [ -n "$MOUNTED" ]; then umount "$MNT" 2>/dev/null || umount -l "$MNT"; MOUNTED=; fi
+}
+
+# stock_file <game>: the stock side's save for the game ($S, "" when there is none yet), and the folder a new one
+# goes in ($SDIR, "" when no folder is known) with its extension ($SEXT)
+CANDIDATES="save_nds save/Roms/NDS saves/NDS Roms/NDS"
+# has_save <folder> <game>: the game's save in that folder of the stock card ($S, $SDIR, $SEXT)
+has_save() {
+    for e in .sav .dsv .sram; do
+        if [ -f "$R/$1/$2$e" ]; then S="$R/$1/$2$e" SDIR="$R/$1" SEXT=$e; return 0; fi
+    done
+    return 1
+}
+# new_in <folder>: a new save goes there when the folder exists, with the extension most saves there have
+new_in() {
+    [ -d "$R/$1" ] || return 1
+    SDIR="$R/$1" SEXT=.sav best=0
+    for e in .sav .dsv .sram; do
+        c=$(ls "$SDIR" 2>/dev/null | grep -c "\\$e\$")
+        [ "$c" -gt "$best" ] && best=$c SEXT=$e
+    done
+    return 0
+}
+stock_file() {
+    S= SDIR= SEXT=.sav
+    set_dir=$(setting stock_nds_dir "")
+    set_dir=${set_dir%/}
+    if [ -n "$set_dir" ]; then
+        has_save "$set_dir" "$1" || new_in "$set_dir"
+        return 0
+    fi
+    # (the folders' names have no spaces: the one found is only remembered when it has none)
+    dirs="$(cat "$D/nds_dir" 2>/dev/null) $CANDIDATES"
+    for dir in $dirs; do has_save "$dir" "$1" && return 0; done
+    # anywhere on the card (not RetroArch's own folders, nor any folder with "backup" in its path)
+    S=$(find "$R" -maxdepth 4 -type f \( -name '*.sav' -o -name '*.dsv' -o -name '*.sram' \) 2>/dev/null |
+        grep -v -i -e '/saves_RA/' -e '/states_RA/' -e '/stock-saves/' -e 'backup' |
+        awk -v g="$1" '{ b = $0; sub(/.*\//, "", b); sub(/\.[^.]*$/, "", b); if (b == g) { print; exit } }')
+    if [ -n "$S" ]; then
+        SDIR=${S%/*} SEXT=.${S##*.}
+        rel=${SDIR#"$R"/}
+        case $rel in *' '*) ;; *) [ "$rel" != "$SDIR" ] && echo "$rel" > "$D/nds_dir" ;; esac
+        return 0
+    fi
+    for dir in $dirs; do new_in "$dir" && return 0; done
+    return 0
+}
+
+# sync_game <game> [<rom>]: the three-way sync of one DS game's save; 0 when the two sides are the same after it
+sync_game() {
+    G=$1
+    LSAV="$DATA/saves/nds/$G.sav" LDSV="$DATA/drastic/backup/$G.dsv"
+    # this system's two emulators' copies made one first (the newer over the other, as before any DS game)
+    [ -x "$NDS_SAVES" ] && "$NDS_SAVES" "${2:-$G.nds}" >/dev/null 2>&1
+    L=
+    if [ -f "$LSAV" ]; then L=$LSAV; elif [ -f "$LDSV" ]; then L=$LDSV; fi
+    stock_file "$G"
+    T=$(mktemp -d "$D/tmp.XXXXXX") || return 1
+    lr=$T/local sr=$T/stock
+    hl= hs=
+    if [ -n "$L" ]; then raw "$L" "$lr" || { log "$G: this system's save couldn't be read"; rm -rf "$T"; return 1; }; hl=$(hash "$lr"); fi
+    if [ -n "$S" ]; then raw "$S" "$sr" || { log "$G: the stock save couldn't be read"; rm -rf "$T"; return 1; }; hs=$(hash "$sr"); fi
+    base=$(state_get "$G" "$STATE")
+    if [ -z "$hl" ] && [ -z "$hs" ]; then rm -rf "$T"; return 0; fi
+    if [ "$hl" = "$hs" ]; then state_set "$STATE" "$G" "$hl"; rm -rf "$T"; return 0; fi
+    # two real saves of different sizes: never one over the other (melonDS takes the save memory's size from the
+    # game, and a file of another size is what makes a game say its save data is corrupted)
+    if [ -n "$hl" ] && [ -n "$hs" ] && ! blank "$lr" && ! blank "$sr" && [ "$(size "$lr")" != "$(size "$sr")" ]; then
+        log "$G: the two saves are different sizes (stock $(size "$sr") bytes, here $(size "$lr")): left as they are"
+        rm -rf "$T"; return 1
+    fi
+    way= why=
+    if [ -z "$hs" ]; then way=push why="not on the stock card yet"
+    elif [ -z "$hl" ]; then way=pull why="new from stock"
+    elif blank "$sr" && ! blank "$lr"; then way=push why="the stock copy is empty"
+    elif blank "$lr" && ! blank "$sr"; then way=pull why="this system's copy is empty"
+    elif [ "$base" = "$hl" ]; then way=pull why="played on stock since the last sync"
+    elif [ "$base" = "$hs" ]; then way=push why="played here since the last sync"
+    elif [ "$S" -nt "$L" ]; then way=pull why="changed on both sides; stock's is newer (the other is in backups)"
+    else way=push why="changed on both sides; this system's is newer (the other is in backups)"; fi
+    ok=0
+    if [ $way = pull ]; then
+        if keep "$LSAV" banana && keep "$LDSV" banana && put "$sr" "$LSAV" "$S" && put "$sr" "$LDSV" "$S"; then
+            touch -r "$LSAV" "$LDSV" 2>/dev/null
+            state_set "$STATE" "$G" "$hs"
+            log "$G: stock -> here ($why, $(size "$sr") bytes)"
+        else
+            log "$G: couldn't take the stock save (card full?): this system's left as it is"; ok=1
+        fi
+    elif [ -z "$SDIR" ]; then
+        log "$G: no DS save folder known on the stock card (set stock_nds_dir): not copied there"; ok=1
+    else
+        dst=${S:-$SDIR/$G$SEXT}
+        out=$T/out
+        cp "$lr" "$out"
+        # the stock file's DeSmuME footer kept (when the save is the same size as before)
+        if [ -n "$S" ]; then
+            f=$(footer_at "$S")
+            if [ -n "$f" ] && [ "$f" = "$(size "$lr")" ]; then tail -c $(($(size "$S") - f)) "$S" >> "$out"; fi
+        fi
+        if keep "$dst" stock && put "$out" "$dst" "$L"; then
+            state_set "$STATE" "$G" "$hl"
+            log "$G: here -> stock ($why, ${dst#"$R"/})"
+        else
+            log "$G: couldn't write the stock card's save (full, or read-only?): it's left as it is"; ok=1
+        fi
+    fi
+    rm -rf "$T"
+    return $ok
+}
+
+lock() {
+    mkdir -p "$D" "$RUN" 2>/dev/null
+    command -v flock >/dev/null 2>&1 || return 0
+    exec 9> "$RUN/stock-saves.lock" && flock 9
+}
+
+game_of() { _g=${1##*/}; echo "${_g%.*}"; }
+
+# a process's start time (field 22 of /proc/<pid>/stat), which tells a reused pid
+started() { awk '{ sub(/^.*\) /, ""); print $20 }' "/proc/$1/stat" 2>/dev/null; }
+
+[ "$(setting stock_saves on)" = off ] && exit 0
+STAMP=$(date '+%Y%m%d-%H%M%S')-$$
+
+case $1 in
+start)
+    [ -n "$2" ] || { echo "usage: stock-saves start <rom> <pid>" >&2; exit 2; }
+    G=$(game_of "$2")
+    lock
+    state_set "$PEND" "$G" "$2"
+    find_stock
+    here=$R
+    if [ -n "$R" ]; then sync_game "$G" "$2"; fi
+    done_stock
+    exec 9>&-
+    # again once the game has ended (when a stock card is in now; else the game waits in pending for one): a process
+    # of its own (its own session, so the game's process group being stopped or ended doesn't take it along),
+    # checking every few seconds
+    if [ -n "$3" ] && [ -n "$here" ]; then
+        st=$(started "$3")
+        [ -n "$st" ] && setsid "$0" watch "$2" "$3" "$st" < /dev/null > /dev/null 2>&1 &
+    fi
+    exit 0 ;;
+watch)
+    while [ "$(started "$3")" = "$4" ]; do sleep 3; done
+    # shutting down: rcK runs "stock-saves pending" itself, after the game has been stopped
+    [ -e "$RUN/powering-off" ] && exit 0
+    set -- pending ;;
+esac
+
+case $1 in
+sync)
+    [ -n "$2" ] || { echo "usage: stock-saves sync <rom>" >&2; exit 2; }
+    G=$(game_of "$2")
+    lock
+    find_stock
+    [ -n "$R" ] || { echo "stock-saves: no stock card found" >&2; exit 1; }
+    sync_game "$G" "$2" && state_set "$PEND" "$G"; s=$?
+    done_stock
+    exit $s ;;
+pending)
+    [ -s "$PEND" ] || exit 0
+    lock
+    find_stock
+    [ -n "$R" ] || exit 0
+    # (read from a copy: each finished game's line comes out of the list)
+    cp "$PEND" "$PEND.run" 2>/dev/null
+    while IFS="$TAB" read -r G rom; do
+        [ -n "$G" ] || continue
+        sync_game "$G" "$rom" && state_set "$PEND" "$G"
+    done < "$PEND.run"
+    rm -f "$PEND.run"
+    done_stock
+    exit 0 ;;
+status)
+    find_stock
+    echo "stock card: ${R:-none found}"
+    if [ -n "$R" ]; then
+        stock_file "(none)"
+        echo "DS saves on it: ${SDIR:-no folder known (set stock_nds_dir)}"
+    fi
+    echo "games waiting for a sync: $(awk 'END { print NR }' "$PEND" 2>/dev/null || echo 0)"
+    done_stock
+    exit 0 ;;
+*)
+    echo "usage: stock-saves start <rom> <pid> | sync <rom> | pending | status" >&2
+    exit 2 ;;
+esac
