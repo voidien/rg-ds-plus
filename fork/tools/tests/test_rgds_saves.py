@@ -452,5 +452,44 @@ class States(Cards):
                     os.environ[k] = v
 
 
+class Games(Cards):
+    def test_games_lists_saves_sync_and_states(self):
+        self.write(os.path.join(self.stock, "save_nnddss", "backup", GAME + ".dsv"), real() + footer(8192))
+        self.write(os.path.join(self.stock, "save_nnddss", "savestates", GAME + "_0.dss"), real(3000))
+        self.write(os.path.join(self.stock, "save_nnddss", "savestates", GAME + "_0.bmp"), real(300))
+        self.write(os.path.join(self.stock, "save_nnddss", "savestates", GAME + "_1.dss"), real(3000))
+        self.write(os.path.join(self.stock, "saves_RA", "Roms", "GBA", "Emerald.srm"), real(131072))
+        self.write(os.path.join(self.stock, "states_RA", "Roms", "GBA", "Emerald.state1"), real(3000))
+        self.write(os.path.join(self.stock, "states_RA", "Roms", "N64", "Mupen64Plus-Next", "Mario 64.state"),
+                   real(3000))
+        self.run_tool("sync", "stock", self.stock, "-y", "--stock-nds-dir", "save_nnddss/backup")
+        self.sync("banana")
+        code, out, _ = self.run_tool("games")
+        self.assertEqual(code, 0)
+        nds = next(ln for ln in out.splitlines() if ln.startswith("nds") and "White Version 2" in ln)
+        self.assertIn("8.0 KiB", nds)
+        self.assertIn("banana, stock", nds)
+        self.assertIn("stock 2", nds)                    # two .dss, the .bmp not counted
+        gba = next(ln for ln in out.splitlines() if ln.startswith("gba") and "Emerald" in ln)
+        self.assertIn("128 KiB", gba)
+        self.assertIn("stock 1", gba)
+        n64 = next(ln for ln in out.splitlines() if ln.startswith("n64") and "Mario 64" in ln)
+        self.assertIn(" - ", n64)                          # states only, no save
+        self.assertIn("3 game(s): 2 with a save in the hub, 1 with states only", out)
+        _, out, _ = self.run_tool("games", "emerald")
+        self.assertIn("1 game(s)", out)
+        _, out, _ = self.run_tool("games", "--system", "ds")
+        self.assertIn("1 game(s)", out)
+
+    def test_state_names(self):
+        self.assertEqual(rs.state_game("save_nnddss/savestates/Game_0.dss"), ("nds", "Game"))
+        self.assertIsNone(rs.state_game("save_nnddss/savestates/Game_0.bmp"))
+        self.assertEqual(rs.state_game("states_RA/Roms/GBA/Emerald.state.auto"), ("gba", "Emerald"))
+        self.assertEqual(rs.state_game("states/nds/Game.ml1"), ("nds", "Game"))
+        self.assertEqual(rs.state_game("drastic/savestates/Game.resume.dss"), ("nds", "Game"))
+        self.assertEqual(rs.state_game(".config/ppsspp/PSP/PPSSPP_STATE/ULUS10041_1.00_0.ppst"), ("psp", "ULUS10041"))
+        self.assertEqual(rs.state_game("states/Game.state2"), (None, "Game"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

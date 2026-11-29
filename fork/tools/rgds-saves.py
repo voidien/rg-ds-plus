@@ -32,6 +32,7 @@ USAGE
   rgds-saves.py states stock            # back up save states only (sync does it too)
   rgds-saves.py states banana --restore # put states missing from a card back on it
   rgds-saves.py hub                     # what the hub holds
+  rgds-saves.py games [name]            # each game's save, sync and states (--system nds)
 
   With no paths, stock and banana use the cards your desktop has mounted under
   /run/media, /media or /mnt (it asks before writing), and gamma uses adb.
@@ -121,7 +122,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # --------------------------------------------------------------------------- systems
 
@@ -1575,6 +1576,105 @@ def restore_states(osobj, hub, dry=False, verbose=False):
     return n["error"]
 
 
+# --------------------------------------------------------------------------- the games list
+
+STATE_NAME = re.compile(r"(\.resume)?\.(dss|state\d*|state\.auto|ml[0-9n]|mst|ppst|ss\d+)$", re.I)
+PICTURE = re.compile(r"\.(bmp|png|jpe?g)$", re.I)
+
+
+def state_game(rel):
+    """(system or None, game) of a state file at rel (its path on the card), or None for a picture or a file that
+    isn't a state."""
+    parts = rel.split("/")
+    name = parts[-1]
+    m = STATE_NAME.search(name)
+    if PICTURE.search(name) or not m:
+        return None
+    game = name[:m.start()]
+    folders = [x.lower() for x in parts[:-1]]
+    if "ppsspp_state" in folders:
+        return "psp", game.split("_")[0]          # PPSSPP: <game ID>_<version>_<slot>.ppst
+    game = re.sub(r"_\d+$", "", game)              # DraStic's slot number
+    joined = "/".join(folders)
+    if m.group(2).lower() == "dss" or m.group(2).lower().startswith("ml") or any(
+            x in joined for x in ("nnddss", "drastic", "melonds")):
+        return "nds", game
+    for x in reversed(folders):
+        if x in ALIASES:
+            return ALIASES[x], game
+    return None, game
+
+
+def human(n):
+    for unit in ("bytes", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return ("%d %s" % (n, unit)) if unit == "bytes" else ("%.0f %s" % (n, unit) if n >= 10 else
+                                                                   "%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
+def run_games(hub, opts):
+    """Every game the hub has a save or states for: its save (size, date), the OSes it was last synced with, and
+    how many states each OS's backup holds."""
+    games = {}
+
+    def entry(key):
+        return games.setdefault(key, {"save": None, "synced": set(), "states": {}})
+
+    for key, loc in hub.scan().items():
+        entry(key)["save"] = loc
+    for osname, recs in hub.state().items():
+        for lab in recs:
+            sysid, _, game = lab.partition("/")
+            if (sysid, game) in games:
+                games[(sysid, game)]["synced"].add(osname)
+    sroot = os.path.join(hub.root, "states")
+    for osname in hub.fs.listdir(sroot):
+        top = os.path.join(sroot, osname)
+        for p, _, _ in hub.fs.walk_files(top):
+            rel = os.path.relpath(p, top).replace(os.sep, "/")
+            if rel.startswith(".versions/") or "/" not in rel:
+                continue
+            g = state_game(rel.split("/", 1)[1])
+            if not g:
+                continue
+            sysid, game = g
+            if sysid == "psp":
+                key = next((k for k in sorted(games) if k[0] == "psp" and k[1].startswith(game)), ("psp", game))
+            elif sysid is None:
+                key = next((k for k in sorted(games) if k[1].casefold() == game.casefold()), ("?", game))
+            else:
+                key = (sysid, game)
+            e = entry(key)
+            e["states"][osname] = e["states"].get(osname, 0) + 1
+    want = (opts.text or "").casefold()
+    rows = []
+    for (sysid, game), e in sorted(games.items()):
+        if opts.system and ALIASES.get(opts.system.lower(), opts.system.lower()) != sysid:
+            continue
+        if want and want not in game.casefold():
+            continue
+        loc = e["save"]
+        save = "-"
+        if loc is not None:
+            save = "%s, %s" % (human(loc.size), time.strftime("%Y-%m-%d", time.localtime(loc.mtime))
+                               if loc.mtime else "?")
+        states = ", ".join("%s %d" % (o, n) for o, n in sorted(e["states"].items())) or "-"
+        rows.append((sysid, game, save, ", ".join(sorted(e["synced"])) or "-", states))
+    if not rows:
+        say("No games in the hub%s." % (" matching that" if want or opts.system else " yet: run a sync first"))
+        return 0
+    w = min(max(len(r[1]) for r in rows), 60)
+    say("%-6s  %-*s  %-20s  %-18s  %s" % ("system", w, "game", "save in the hub", "last synced with", "states"))
+    for sysid, game, save, synced, states in rows:
+        say("%-6s  %-*s  %-20s  %-18s  %s" % (sysid, w, game if len(game) <= w else game[:w - 3] + "...",
+                                              save, synced, states))
+    with_save = sum(1 for r in rows if r[2] != "-")
+    say("\n%d game(s): %d with a save in the hub, %d with states only." % (len(rows), with_save,
+                                                                          len(rows) - with_save))
+    return 0
+
+
 # --------------------------------------------------------------------------- mounts
 
 def mounted_dirs():
@@ -1650,11 +1750,17 @@ def main(argv=None):
                            help="copy the hub's states back where the card doesn't have them (never over one)")
     p = sub.add_parser("hub", help="list what the hub holds")
     p.add_argument("--hub", default=os.environ.get("RGDS_HUB", "~/RG-DS-Saves"))
+    p = sub.add_parser("games", help="list every game the hub has a save or states for")
+    p.add_argument("text", nargs="?", help="only games whose name contains this")
+    p.add_argument("--system", help="only this system (nds, gba, psp...)")
+    p.add_argument("--hub", default=os.environ.get("RGDS_HUB", "~/RG-DS-Saves"))
     opts = ap.parse_args(argv)
 
     hub = Hub(opts.hub)
     if opts.cmd == "hub":
         return run_hub(hub)
+    if opts.cmd == "games":
+        return run_games(hub, opts)
 
     # folder overrides: given ones are remembered in the hub, remembered ones used when not given
     cfg = hub.config()
