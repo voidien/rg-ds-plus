@@ -293,6 +293,21 @@ class ReviewRegressions(Cards):
         self.assertTrue(os.path.exists(os.path.join(d, GAME + ".dsv")), out)
         self.assertFalse(os.path.exists(os.path.join(d, GAME + ".sav")))
 
+    def test_different_format_copies_never_written_over_each_other(self):
+        # Ocarina of Time on the owner's stock card: two copies, two emulators' formats (sizes far apart)
+        self.write(os.path.join(self.stock, "Roms", "N64", "Zelda OoT.z64"), b"rom")
+        ra = real(296960)
+        sa = real(32768)
+        self.write(os.path.join(self.stock, "saves_RA", "Roms", "N64", "Zelda OoT.srm"), ra, time.time() - 99)
+        self.write(os.path.join(self.stock, "save", "Roms", "N64", "Zelda OoT.srm"), sa)
+        _, _, err = self.sync("stock")
+        self.assertIn("another emulator's format", err)
+        self.assertEqual(self.read(os.path.join(self.stock, "saves_RA", "Roms", "N64", "Zelda OoT.srm")), ra)
+        self.assertEqual(self.read(os.path.join(self.stock, "save", "Roms", "N64", "Zelda OoT.srm")), sa)
+        # and a later sync leaves them alone too
+        self.sync("stock")
+        self.assertEqual(self.read(os.path.join(self.stock, "saves_RA", "Roms", "N64", "Zelda OoT.srm")), ra)
+
     def test_empty_lock_file_is_stale(self):
         os.makedirs(os.path.join(self.hub, ".rgds"))
         self.write(os.path.join(self.hub, ".rgds", "lock"), b"")

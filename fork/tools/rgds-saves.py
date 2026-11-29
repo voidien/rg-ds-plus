@@ -107,7 +107,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 
 # --------------------------------------------------------------------------- systems
 
@@ -212,6 +212,16 @@ def is_blank(v, sysid):
         head = v[:p]
         return head.count(0) == p or head.count(255) == p
     return False
+
+
+def other_format(cur, w, sysid):
+    """A real save of a clearly different size from the one being synced: another emulator's format (an N64 game's
+    standalone save and RetroArch's .srm, say), which one mustn't be written over the other."""
+    if cur is None or w is None or isinstance(cur, dict) or isinstance(w, dict):
+        return False
+    if is_blank(cur, sysid) or is_blank(w, sysid):
+        return False
+    return abs(len(cur) - len(w)) > 64
 
 
 def stem_ext(name):
@@ -1192,12 +1202,26 @@ def run_sync(osobj, hub, opts, dry):
             for t in targets:
                 if t.exists and not t.loaded:
                     t.load()
-            writes = []
+            # a copy of a clearly different size is another emulator's format: never written over
+            writes, held = [], []
             if wh != hh:
-                writes.append(("hub", hloc or hub.loc(key)))
+                if hloc is not None and other_format(hv, w, sysid):
+                    held.append("%s (%d bytes)" % (hloc.path, len(hv)))
+                else:
+                    writes.append(("hub", hloc or hub.loc(key)))
             for t in targets:
-                if not (t.exists and t.loaded and vhash(t.value) == wh):
+                if t.exists and t.loaded and vhash(t.value) == wh:
+                    continue
+                if t.exists and t.loaded and other_format(t.value, w, sysid):
+                    held.append("%s (%d bytes)" % (t.where(), len(t.value)))
+                else:
                     writes.append((osobj.name, t))
+            if held:
+                warn("%s: left alone, a different size from the save being synced (%d bytes), so probably another "
+                     "emulator's format: %s" % (label(key), len(w), ", ".join(held)))
+                if not writes:
+                    counts["skip"] += 1
+                    continue
 
             if ch is None and not targets:
                 counts["skip"] += 1
