@@ -175,7 +175,9 @@ def nds_split(data):
     n = len(data)
     if n > 122 and data.endswith(DESMUME_COOKIE):
         p = struct.unpack_from("<I", data, n - 36)[0]   # the size DeSmuME padded the raw save to
-        if not (0 < p <= n - 40):
+        # the footer is 122 bytes: a padded size past its start is damaged (it took up to 82 bytes of footer
+        # text as save data, a wrong-sized save a game then calls corrupted)
+        if not (0 < p <= n - 122):
             p = n - 122
         return data[:p], data[p:]
     return data, b""
