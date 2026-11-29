@@ -32,12 +32,10 @@ raw_of_dsv() {
     # (each write checked, and its size: on a full card a copy cut short counted as done and went over the save)
     [ "$_n" -gt 122 ] || { cat "$1" > "$2" && [ "$(size "$2")" = "$_n" ]; return; }
     [ "$(tail -c 16 "$1")" = "|-DESMUME SAVE-|" ] || { cat "$1" > "$2" && [ "$(size "$2")" = "$_n" ]; return; }
-    # padded_size (u32 LE, 36 bytes from the end) is where DeSmuME put the raw save's end; the fixed 122-byte
-    # footer is the fallback when it is missing (od absent) or out of range (rg-ds-plus: a padded size past the
-    # footer's start, inside the footer itself, is out of range too: it took up to 82 bytes of the footer as save)
-    _p=$(od -An -tu4 -j $((_n - 36)) -N 4 "$1" 2>/dev/null | tr -d ' \n')
-    case $_p in ''|*[!0-9]*) _p=$((_n - 122)) ;; esac
-    { [ "$_p" -gt 0 ] && [ "$_p" -le $((_n - 122)) ]; } || _p=$((_n - 122))
+    # (rg-ds-plus) DeSmuME writes the save padded to its size and then its 122-byte footer, so the raw save is
+    # everything before the last 122 bytes. The padded-size field (u32 LE, 36 bytes from the end) isn't believed:
+    # a damaged one either took up to 82 bytes of the footer as save, or cut the save short (4096 of 8192 bytes)
+    _p=$((_n - 122))
     head -c "$_p" "$1" > "$2" && [ "$(size "$2")" = "$_p" ]
 }
 # keep <file>: <file>.bak, a whole copy or none at all (made beside it and renamed: a copy cut short on a full card
