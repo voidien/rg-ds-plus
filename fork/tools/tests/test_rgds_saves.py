@@ -282,6 +282,17 @@ class ReviewRegressions(Cards):
         state = self.read(os.path.join(self.hub, ".rgds", "state.json")).decode()
         self.assertIn("gba/Emerald", state)
 
+    def test_named_folder_new_saves_take_its_extension(self):
+        # NNDDSS is DraStic underneath: save_nnddss/backup/<game>.dsv; a game with no save there yet gets a .dsv
+        d = os.path.join(self.stock, "save_nnddss", "backup")
+        self.write(os.path.join(d, "Other Game.dsv"), real())
+        self.write(self.bn_sav(), real())
+        self.sync("banana")
+        code, out, _ = self.run_tool("sync", "stock", self.stock, "-y", "--stock-nds-dir", "save_nnddss/backup")
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.exists(os.path.join(d, GAME + ".dsv")), out)
+        self.assertFalse(os.path.exists(os.path.join(d, GAME + ".sav")))
+
     def test_empty_lock_file_is_stale(self):
         os.makedirs(os.path.join(self.hub, ".rgds"))
         self.write(os.path.join(self.hub, ".rgds", "lock"), b"")

@@ -107,7 +107,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # --------------------------------------------------------------------------- systems
 
@@ -675,10 +675,16 @@ class StockOS:
                            "with --stock-nds-dir.")
             c.info.append("NNDDSS saves: folder not found")
             return
+        exts = {}
         for p, size, mt in fs.walk_files(self.nds_dir, maxdepth=1):
             stem, ext = stem_ext(posixpath.basename(p))
             if ext in (".sav", ".dsv", ".sram"):
                 c.add(("nds", stem), Loc(fs, p, "nds", size, mt))
+                exts[ext] = exts.get(ext, 0) + 1
+        # a new save gets the extension the folder's saves have (a folder named with --stock-nds-dir got .sav
+        # whatever was in it, and NNDDSS, DraStic underneath, reads backup/<game>.dsv)
+        if exts:
+            self.nds_ext = max(sorted(exts), key=exts.get)
         c.info.append("NNDDSS saves: %s (%s; writes %s)" % (self.nds_dir, how, self.nds_ext))
 
     def _find_psp(self, c):
