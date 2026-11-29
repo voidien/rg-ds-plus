@@ -1,6 +1,6 @@
 # Developing custom software for the Anbernic RG DS Plus
 
-Research date: 2026-10-24. Tags: **[V]** verified in a source, **[I]** inference,
+Research date: 2026-10-24 (community-project status refreshed 2026-11-29). Tags: **[V]** verified in a source, **[I]** inference,
 **[?]** unconfirmed. Hardware-level facts from the stock image are in
 [FINDINGS.md](FINDINGS.md) and supersede anything here that disagrees.
 
@@ -9,7 +9,8 @@ Research date: 2026-10-24. Tags: **[V]** verified in a source, **[I]** inference
 - Feasible: apps on the stock OS (reverse-engineered SDK exists), a custom Buildroot
   distro (BananaLinux already ships one for this device), community-patched kernels.
 - Hard: no official Anbernic kernel/bootloader source was found; dual-screen polish
-  (suspend, Wi-Fi, Bluetooth, charging) is alpha-quality in every community OS; a
+  (suspend, Wi-Fi, Bluetooth, charging) is alpha-quality in every community OS (as of 2026-10-24;
+  BananaOS has since reached beta with Bluetooth and sleep working); a
   from-scratch OS still needs Rockchip's closed DRAM-init blob.
 - Brick risk is low [I]: no eMMC, boot is from microSD, so a bad image is fixed by
   swapping the card.
@@ -41,10 +42,10 @@ Research date: 2026-10-24. Tags: **[V]** verified in a source, **[I]** inference
 
 | Project | Status |
 |---|---|
-| [ROCKNIX](https://github.com/ROCKNIX/distribution) | Device trees for RG DS and Plus; install guide for the RG DS: [gist](https://gist.github.com/ggtylerr/75750b7b26627d6b9cd95edf12b6b92d). Plus support not confirmed. |
+| [ROCKNIX](https://github.com/ROCKNIX/distribution) | Device trees for RG DS and Plus; install guide for the RG DS: [gist](https://gist.github.com/ggtylerr/75750b7b26627d6b9cd95edf12b6b92d). Plus: device tree and Plus-specific audio/input configs at `e1ccfe5` (2026-11-28); official Plus images not confirmed. |
 | Knulli | RG DS alpha, supporters only ([article](https://retrohandhelds.gg/anbernic-rg-ds-how-to-install-gammaos-anbernic-linux-rocknix-and-knulli/)). |
 | GammaOS | Android build for the RG DS. |
-| [BananaLinux](https://github.com/JorreFog/BananaLinux) | Buildroot OS for both; own KMS UI; two DS emulators; alpha. |
+| [BananaLinux](https://github.com/JorreFog/BananaLinux) | Buildroot OS for both; own KMS UI; two DS emulators; beta (now "BananaOS", 0.5.3.6 of 2026-11-17). |
 | [ROCKNIXDS](https://github.com/JorreFog/ROCKNIXDS), [RetroDualStation](https://github.com/Ninte86hl/RetroDualStation) | Dual-screen DraStic/EmulationStation on ROCKNIX. |
 | [anbernic_rgds_plus SDK](https://github.com/youngelf/anbernic_rgds_plus), [dsboot](https://github.com/abradburne/dsboot), [rgds-core](https://github.com/kleinrein/rgds-core) | Stock-OS tooling. |
 
@@ -58,7 +59,8 @@ Panthor covers CSF Valhall GPUs (RK3588), not the G52 (Bifrost, Panfrost).
 Update after reading BananaLinux's build files ([BANANA.md](BANANA.md)): it boots both DSI panels on
 mainline Linux 7.2.7 plus ROCKNIX's patch set and an out-of-tree generic DSI panel driver, so "works on
 mainline" is true with patches, not purely upstream. Suspend-to-RAM is implemented but still being
-validated on units, and it must unload the Wi-Fi module first.
+validated on units, and it must unload the Wi-Fi module first. (By 0.5.3.6 sleep is in everyday use,
+with lid and sleep fixes; known issue: a DS game can freeze after a very long sleep.)
 
 ## 4. Boot chain and recovery
 

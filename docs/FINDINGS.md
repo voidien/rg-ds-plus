@@ -103,7 +103,8 @@ the Plus (SD only).
 
 ## Comparison with ROCKNIX's `rk3568-anbernic-rg-ds-plus.dts`
 
-Compared at ROCKNIX commit `651150f`:
+Compared at ROCKNIX commit `651150f` (charger values and file layout rechecked at `e1ccfe5`, 2026-11-28;
+the rest not re-diffed):
 
 - Panel init command sequences: **byte-identical** (45 commands DSI0, 46 DSI1).
 - Timings, panel/backlight/touch/amp/lid/SD GPIOs, battery capacity: match.
@@ -112,11 +113,16 @@ Compared at ROCKNIX commit `651150f`:
   `awinic,aw88166` / `goodix,gt911` bindings; stock uses `simple-panel-dsi`,
   vendor `aw883xx_smartpa` and `gt9xx`.
 - ROCKNIX disables the CW2015 gauge (conflicts with RK817 in mainline); stock enables it.
-- ROCKNIX charger limits are looser (10 A, 4.35 V, 300 mA term) than stock
-  (2 A, 4.4 V, 100 mA term). Its own comment calls the 10 A value "likely incorrect".
-  **Prefer the stock limits** when building your own device tree.
+- Charger: at `e1ccfe5` ROCKNIX sets `constant-charge-current-max-microamp = <1500000>` (1.5 A),
+  4.35 V, 300 mA term, 180 mA precharge [V]. Its comment still says the value "is set at 10 AMPs" and is
+  "likely incorrect"; this doc recorded 10 A at `651150f`, which was either the value then or read from
+  that comment [?]. Stock: 2 A charge, 1.5 A input, 4.4 V, 100 mA term. **Use the stock limits as the
+  reference** (they are what Anbernic ships); ROCKNIX's current values are the more conservative choice.
 - Stock panel `width-mm`/`height-mm` (229 x 143) are wrong placeholders; ROCKNIX's
   87 x 66 mm is right for a 4.3" 4:3 panel.
+- At `e1ccfe5` the Plus tree `#include`s `rk3568-anbernic-rg-ds.dtsi` (named for the RG DS, so presumably
+  shared with it [I]), and ROCKNIX ships Plus-specific ALSA UCM, inputplumber and wireplumber files.
+  Re-diff against the stock tree before reusing it.
 
 ## NNDDSS emulator (v1.0.2) [V + I]
 

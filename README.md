@@ -3,6 +3,7 @@
 Research and tooling for writing custom software for the Anbernic RG DS Plus
 (Rockchip RK3568, dual 1024x768 screens, microSD boot).
 
+- [HANDOFF.md](HANDOFF.md): current state, what has and hasn't been tested, and next steps (start here).
 - [docs/RESEARCH.md](docs/RESEARCH.md): feasibility report, community landscape, development paths.
 - [docs/FINDINGS.md](docs/FINDINGS.md): hardware and software facts extracted from the stock firmware,
   and a comparison with ROCKNIX's device tree.

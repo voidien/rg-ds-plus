@@ -1,7 +1,8 @@
 # BananaLinux as a starting point
 
 [BananaLinux](https://github.com/JorreFog/BananaLinux) (MIT, alpha, v0.4.2 at the time of
-reading, commit `6d48eb5` of 2026-10-24) is a Buildroot system that targets exactly the RG DS
+reading, commit `6d48eb5` of 2026-10-24; renamed BananaOS and in beta since, see
+[Update](#update-2026-11-29)) is a Buildroot system that targets exactly the RG DS
 and RG DS Plus. It is the closest existing thing to "path b" (own distro, own kernel config,
 own device tree). This note records what its build files say. I read the source tree only:
 I did not build it, run it, or inspect a prebuilt image. Tags as in FINDINGS.md.
@@ -44,11 +45,13 @@ resume retry, and a PM patch that disables async suspend by default.
    panel driver and a patch stack. That corrects my earlier "unconfirmed" on dual-panel mainline.
 2. **Bring-up recipe exists**: U-Boot at sector 64, extlinux, one DTB, these patches. Reusing it is
    weeks of work, not months.
-3. **RTL8821CS Wi-Fi works** via the in-tree `rtw88_8821cs`; Bluetooth is not enabled.
-4. **Known gaps (their notes)**: suspend/resume timing and standby drain still unchecked on
-   units, no Bluetooth, no charging while off on the Plus.
-5. **Caveats**: Banana's docs disagree on whether it has booted on hardware (`FIRST-BOOT.md` says no;
-   `ROADMAP.md` ticks the first boot; the README reports measured boot times), so confirm yourself.
+3. **RTL8821CS Wi-Fi works** via the in-tree `rtw88_8821cs`. Bluetooth was not enabled in 0.4.2; it is
+   in 0.5.x (see Update).
+4. **Known gaps (their notes, 0.4.2)**: suspend/resume timing and standby drain still unchecked on
+   units, no Bluetooth, no charging while off on the Plus. Most of this has moved on; see Update.
+5. **Caveats**: in 0.4.2 Banana's docs disagreed on whether it had booted on hardware (`FIRST-BOOT.md`
+   said no; `ROADMAP.md` ticked the first boot; the README reported measured boot times). Settled since;
+   see Update.
 
 ## Using it for the UART investigation
 
@@ -56,8 +59,10 @@ Banana prints U-Boot and kernel messages on the same UART (1.5 Mbaud, 8N1), whic
 good known-good test image when you probe pads: you get text on a much quieter, more
 predictable boot than stock. Plan, keeping the stock card untouched:
 
-1. Flash `banana-rgds-plus.img.gz` (Banana's release page, or build it) to a spare microSD with
-   balenaEtcher. Do not overwrite your stock card.
+1. Flash the RG DS Plus card image (Banana's release page, or build it; it was `banana-rgds-plus.img.gz`
+   in 0.4.2) to a spare microSD with balenaEtcher. Do not overwrite your stock card. Since 0.5.x the card
+   image is 0.5.0 and later versions come as updates (Settings › System › Update); for UART work the card
+   image alone is enough.
 2. Put it in the slot the stock OS boots from (stock uses "TF1"; the first SD controller,
    `sdmmc0`, is tried first) **[I]**.
 3. With the adapter on the right pads, you should see the Rockchip DDR loader, then
@@ -65,6 +70,23 @@ predictable boot than stock. Plan, keeping the stock card untouched:
 4. For userland messages as well, add `banana.console=1` to `APPEND` in
    `extlinux/extlinux.conf` on the card's FAT partition (their FIRST-BOOT.md).
 5. To compare with stock, boot the original card and look for the `Vboot=` line.
+
+## Update (2026-11-29)
+
+Rechecked against commit `5412309` (2026-11-17; README: "BananaOS 0.5.3.6 is the current release"). Read
+only, as before. **[V]** from their README, build files and code.
+
+- **Name and status:** now "BananaOS", beta 0.5.3.6 (tags `v0.5.0` to `v0.5.3.6`). The README reports QA on
+  both handhelds (0.5.0 through a 36-item test plan, beta.1 to beta.12; 0.5.3.6 installed by update on
+  both) and links third-party video reviews on the RG DS Plus. Power button to menu: 9.8 s (12.0 s in 0.4.2).
+- **Unchanged:** Buildroot 2026.02.3, mainline Linux 7.2.7, U-Boot 2026.01, `DSI-2` as the top panel.
+- **Bluetooth:** enabled (`CONFIG_BT_HCIUART_RTL`, serdev); Bluetooth headphones tested.
+- **Install:** flash the 0.5.0 card image, then update over Wi-Fi. Each handheld still has its own image.
+- **Known issues relevant here:** charging while switched off works, but no light shows it and the
+  percentage can read low or stop near 95% afterwards (their #99, #104, #116); a DS game can freeze after a
+  very long sleep (reported after 2 hours with the lid shut).
+- **Display code changed** (`kms.cpp` +349 lines, a new SDL2 zero-copy patch): see
+  [DUAL_SCREEN_KMS.md](DUAL_SCREEN_KMS.md#changes-since-6d48eb5).
 
 ## Building it yourself
 

@@ -47,3 +47,6 @@ method that BananaLinux uses (see DUAL_SCREEN_KMS.md).
 - Real content: move from the demo scene to an SDL-less renderer (e.g. textured quads, a font
   atlas) or let SDL2's KMSDRM + GLES2 do the setup and keep one process per panel via DRM leases.
 - Touch: read the bottom panel's Goodix evdev device (`fe5e0000.i2c`) and map it to panel 1.
+- Consider BananaOS's zero-copy layout (DUAL_SCREEN_KMS.md, "Changes since `6d48eb5`"): one buffer that
+  covers both panels, each CRTC's plane showing its half through a source offset, instead of two
+  `gbm_surface`s. One swap per frame instead of two. Untested here.

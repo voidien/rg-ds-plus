@@ -3,6 +3,8 @@
 Read from BananaLinux commit `6d48eb5`: `ui/src/kms.cpp`, `kms.h`, `leaseshim.c`, `main.cpp`,
 `system/bananad/bananad.c` and the launcher scripts in `system/rootfs/usr/libexec/banana/`.
 Read only, not run on hardware. Tags: **[V]** stated in the code or comments, **[I]** my reading.
+Rechecked on 2026-11-29 against `5412309` (BananaOS 0.5.3.6): the sections below still hold; what changed
+is in [Changes since `6d48eb5`](#changes-since-6d48eb5).
 
 ## Which panel is which [V]
 
@@ -52,7 +54,8 @@ damage so both buffers stay in step [V, from comments].
   switched off through `bl_power`.
 - **PortMaster ports:** SDL's KMSDRM driver (`SDL_KMSDRM_FIRST=DSI-2`).
 - **Other SDL programs:** custom patched SDL2 (`buildroot/patches/sdl2`) adds
-  `SDL_BANANA_PANELS=side` and `SDL_BANANA_TOP`, i.e. one window spanning both panels **[I]**.
+  `SDL_BANANA_PANELS=side` and `SDL_BANANA_TOP`: one window spanning both panels (confirmed by the
+  zero-copy patch's description, below).
 
 ## Power and brightness (`bananad`) [V]
 
@@ -65,6 +68,26 @@ damage so both buffers stay in step [V, from comments].
 - A charging-with-lid-shut case stays awake and dark, since suspend would stop the PWM charging
   LED.
 
+## Changes since `6d48eb5` [V]
+
+Checked 2026-11-29 against `5412309` (BananaOS 0.5.3.6). Panel naming (`DSI-2` top) and the environment
+variables above are unchanged.
+
+- **Flip robustness** (commit `652b87a`): waiting for a flip event resumes after `EINTR`, and a frame waits
+  for an earlier flip to finish. Before, a signal (a wake, a volume key) during the boot animation left a
+  flip event unread and every later flip was refused. DRM master is taken again after a failed flip.
+- **Leases carry an overlay plane** when the CRTC has a free one (`overlayPlane()` in `kms.cpp`), so
+  BananaFront can draw pop-ups over the game; RetroArch ignores it.
+- **Planes reset to upright** when the menu takes the panels back: a plane's `rotation` property outlives
+  the program that set it (the Plus menu showed upside down after a game had rotated it).
+- **Panels lit early:** `rcS` powers both panels in its first lines (`banana-ui --panels-on`); the menu
+  takes them over already lit.
+- **SDL2 zero-copy panels** (`buildroot/patches/sdl2/0002-banana-zero-copy-panels.patch`, contributed from
+  casualducko's eReaderDS): with `SDL_BANANA_PANELS` the SDL window is one GBM surface, and each frame
+  **both CRTCs flip to the same buffer, each showing its half through its plane's source offset**. This
+  replaced a GL read-back of about 125 ms a frame with about 15 ms (60 Hz). `SDL_BANANA_READBACK=1` forces
+  the old path, `SDL_BANANA_TRACE=1` logs the steps.
+
 ## What this means for a custom OS
 
 - The proven recipe is KMS dumb buffers + page flips, one CRTC per DSI connector; no compositor is
@@ -72,5 +95,9 @@ damage so both buffers stay in step [V, from comments].
 - For GPU drawing, replace dumb buffers with GBM + EGL (Mesa Panfrost, GLES) per panel; Banana
   loads Panfrost after the first frame to keep boot fast.
 - Run one process per panel with DRM leases if you want isolated programs per screen.
+- Alternative to one GBM surface per panel: one buffer covering both panels, each CRTC's plane scanning
+  out its half (Banana's zero-copy SDL2 patch). One render pass and one swap per frame, two flips.
+- Retake DRM master after a failed flip, and reset plane `rotation` if another program may have changed
+  it. `examples/` do neither yet (a signal is already harmless there: they `poll` in a loop).
 - Keep the panel timing note in mind: both panels run slightly above 60 Hz (62.77-62.8 MHz clock,
   60.17 Hz); Banana's `banana-panel-tune` retunes them to 59.999 Hz for smoother pacing.
