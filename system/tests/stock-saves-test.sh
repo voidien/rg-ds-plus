@@ -99,6 +99,10 @@ check "$(same "$S/apps/nnddss/data/$G.sav" "$(SAV)") $(cat "$D/banana/stock-save
 fresh; rmdir "$S/save_nds"; save "$S/backup/$G.sav"; mkdir -p "$S/save/Roms/NDS"
 ss sync "/roms/nds/$G.nds"; check "$(find "$D/saves" -type f 2>/dev/null | wc -l | tr -d ' ')" 0 "a backup folder's copy is never taken for NNDDSS's"
 
+fresh; rmdir "$S/save_nds"; mkdir -p "$S/Roms/NDS"; save "$(SAV)"; cp -p "$(SAV)" "$(DSV)"
+ss sync "/roms/nds/$G.nds"; check "$? $(find "$S" -type f | wc -l | tr -d ' ')" "1 0" "no new save beside the games (Roms/NDS/)"
+save "$S/Roms/NDS/$G.sav"; ss sync "/roms/nds/$G.nds"; check "$(same "$S/Roms/NDS/$G.sav" "$(SAV)")" same "... but one already there is used"
+
 echo "after the game: start, watch and pending"
 fresh; save "$(ST)"
 sleep 3 & P=$!

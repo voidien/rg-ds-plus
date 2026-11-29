@@ -18,7 +18,7 @@
 # stock card, e.g. "save_nds") when it is set; else the first of save_nds/, save/Roms/NDS/, saves/NDS/ and Roms/NDS/
 # that has this game's .sav, .dsv or .sram; else any folder on the card that has one (found once, then remembered in
 # banana/stock-saves/nds_dir). A game with no save on the stock card yet gets one only in a folder known that way,
-# or in the first of those folders that exists. settings.conf's stock_saves = off turns it all off.
+# or in the first of save_nds/, save/Roms/NDS/ and saves/NDS/ that exists (not beside the games). settings.conf's stock_saves = off turns it all off.
 #
 #   stock-saves start <rom> <pid>   sync <rom>'s save, then once more after <pid> (the game) has ended (run-nds)
 #   stock-saves sync <rom>          sync one game's save now
@@ -181,7 +181,9 @@ stock_file() {
         case $rel in *' '*) ;; *) [ "$rel" != "$SDIR" ] && echo "$rel" > "$D/nds_dir" ;; esac
         return 0
     fi
-    for dir in $dirs; do new_in "$dir" && return 0; done
+    # a new one: in the folder remembered, or Anbernic's save folders, never beside the games (Roms/NDS/, where
+    # NNDDSS may not look)
+    for dir in $dirs; do [ "$dir" = Roms/NDS ] && continue; new_in "$dir" && return 0; done
     return 0
 }
 
