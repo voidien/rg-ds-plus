@@ -2,6 +2,13 @@
 
 State as of 2026-11-29. Written for the next agent picking up this repo.
 
+> **Later on 2026-11-29 the repository became the OS itself.** BananaLinux's tree, with its history, is now at the
+> root (branch `main`), and everything below moved under `research/` unchanged. Paths in this file are relative to
+> `research/`. For the fork, start with `/CLAUDE.md` and `/FORK.md`. The branch notes in "Repo and GitHub state"
+> describe the repository before that move. Added since: `research/tools/dtcompare.py` and `fdt.py` (stock vs
+> BananaOS device trees), `fork/tools/rgds-saves.py` (the owner's PC save sync), and on the device
+> `system/rootfs/usr/libexec/banana/stock-saves`.
+
 ## What this repo is
 
 Research notes and starter code for writing custom software for the **Anbernic RG DS Plus**: a

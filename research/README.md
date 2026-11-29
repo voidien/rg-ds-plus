@@ -1,7 +1,12 @@
-# rg-ds-plus
+# rg-ds-plus: research
 
 Research and tooling for writing custom software for the Anbernic RG DS Plus
-(Rockchip RK3568, dual 1024x768 screens, microSD boot).
+(Rockchip RK3568, dual 1024x768 screens, microSD boot). The repository's root is now the OS (a BananaLinux soft
+fork: see `../FORK.md` and `../CLAUDE.md`); the paths below are relative to this `research/` folder.
+
+- [tools/dtcompare.py](tools/dtcompare.py): compares two device trees area by area (clock steps, thermal,
+  regulators, panels and their init commands, battery, keys, peripherals by address), e.g. stock's `boot_fdt.bin`
+  against BananaOS's `.dtb` or `.update.tar`: `python3 -I tools/dtcompare.py STOCK BANANA --names stock,banana -o OUT`.
 
 - [HANDOFF.md](HANDOFF.md): current state, what has and hasn't been tested, and next steps (start here).
 - [docs/RESEARCH.md](docs/RESEARCH.md): feasibility report, community landscape, development paths.
