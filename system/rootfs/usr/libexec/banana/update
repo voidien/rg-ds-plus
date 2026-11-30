@@ -40,6 +40,7 @@ DISK=$(cat $RUN/disk 2>/dev/null || echo /dev/mmcblk0)
 SLOT=$(cat $RUN/slot 2>/dev/null || echo a)
 BOARD=${BANANA_BOARD:-$(cat /etc/banana/board 2>/dev/null)}
 VERSION=${BANANA_VERSION:-$(cat /etc/banana/version 2>/dev/null)}
+CUR=${VERSION:-0}      # (rg-ds-plus) the version as a check writes it in .check (current=), for comparing with it
 STATUS=$RUN/update-status
 UPDATES=$DATA/updates
 FEED=${BANANA_UPDATE_FEED:-https://api.github.com/repos/JorreFog/BananaLinux/releases?per_page=10}
@@ -318,10 +319,11 @@ check)
     if [ -n "$err" ]; then
         # what was found the last time stays (the Update row keeps saying a version is out); checked isn't moved,
         # so the next Wi-Fi connection tries again
-        { printf 'state=error\nerror=%s\nboard=%s\ncurrent=%s\nprerelease_setting=%s\nchannel=%s\n' "$err" "$BOARD" "$VERSION" "$(conf_get update_prerelease on)" $CHANNEL
+        { printf 'state=error\nerror=%s\nboard=%s\ncurrent=%s\nprerelease_setting=%s\nchannel=%s\n' "$err" "$BOARD" "$CUR" "$(conf_get update_prerelease on)" $CHANNEL    # (rg-ds-plus) $CUR
           [ -n "$checked" ] && printf 'checked=%s\n' "$checked"
           [ -n "$fetched" ] && printf 'fetched=%s\n' "$fetched"
           [ "$(lastchan)" = $CHANNEL ] &&      # (what the other channel found doesn't count)
+          [ "$(field current)" = "$CUR" ] &&    # (rg-ds-plus) nor what another version found (the one before an update)
           awk -F= '$1 == "state" && $2 != "error" { print "last_state=" $2; next }
               $1 ~ /^(last_state|latest|tag|prerelease|file|url|size|sums|notes)$/' $CHECK 2>/dev/null
           :
@@ -422,6 +424,8 @@ download)
     F=$(field file); URL=$(field url); SUMS=$(field sums); TOTAL=$(num "$(field size)"); TOTAL=${TOTAL:-0}
     [ "$(field state)" = newer ] || [ "$(field last_state)" = newer ] || dfail "there is no newer version to download: Check for updates first"
     [ "$(field board)" = "$BOARD" ] || dfail "that check was for the $(field board), this is the $BOARD"
+    # (rg-ds-plus) nor a check another version made (the one before an update): its answer isn't this version's
+    [ "$(field current)" = "$CUR" ] || dfail "that check was made on version $(field current), this is $CUR: Check for updates again"
     case $F in banana-"$BOARD"-*.update.tar) ;; *) dfail "the release's package has an odd name ($F)" ;; esac
     case $F in */*|.*) dfail "the release's package has an odd name ($F)" ;; esac
     # what an earlier download of another version left goes
