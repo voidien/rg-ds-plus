@@ -21,12 +21,17 @@ owner's device, taken the same way before and after (see Baselines in `FORK.md`)
 
 ## Where things go
 
-- **Fork-owned files** (no merge conflicts with upstream, ever): `CLAUDE.md`, `FORK.md`, `research/`, `fork/`,
+- **Fork-owned files** (no merge conflicts with upstream; the one exception is `CLAUDE.md`, whenever upstream changes
+  its own: see FORK.md's sync section): `CLAUDE.md`, `FORK.md`, `research/`, `fork/`,
   and any new file anywhere, e.g. `system/rootfs/usr/libexec/banana/stock-saves`, `system/tests/stock-saves-test.sh`.
   Prefer a new file over an edit to an upstream one.
 - **Upstream files**: edit only when there's no other way, keep the edit small, mark it with a `(rg-ds-plus)`
   comment, and make it its own commit so it can be dropped or re-applied when syncing. The current list is in
-  `FORK.md` ("What we changed in BananaOS's own files"); keep it up to date in the same PR.
+  `FORK.md` ("What we changed in BananaOS's own files"); keep it up to date in the same PR. An upstream commit taken
+  early is cherry-picked unchanged (`git cherry-pick -x`), without a mark, so that the sync that brings it merges
+  cleanly; it is still its own commit and listed in `FORK.md` until then. `VERSION` can't carry a mark either (it is
+  read whole, into `/etc/banana/version` and the package's name); `FORK.md` lists it, and its sync section says which
+  number to take.
 - **A bug fix in upstream code** is its own commit, and its message says whether upstream still has the bug ("Upstream
   has the same line (checked at <sha>)"), so the owner can choose to send it back.
 
@@ -58,23 +63,27 @@ Run what the change touches, and paste the results into the PR:
 | anything | `for f in system/rootfs/etc/init.d/* system/rootfs/usr/bin/* system/rootfs/usr/libexec/banana/* system/rootfs/etc/banana/sleep.d/* buildroot/board/rgds/*.sh tools/*.sh; do case "$(head -n1 "$f")" in '#!'*python*) continue;; esac; sh -n "$f" \|\| echo "$f"; done` |
 | `ui/` | `make test`; `make fuzz` when a reader of card files changed |
 | launchers, saves | `sh system/tests/launchers-test.sh`; `sh system/tests/stock-saves-test.sh` and `SH="busybox ash" busybox ash system/tests/stock-saves-test.sh` |
+| `update`, `VERSION`, releases | `make -C ui host` (banana-ui alone; `make ui` stops at banana-bshare on Arch's OpenSSL 4), then `sh ui/tests/ota.sh`; `sh system/tests/update-feed-test.sh` and `SH="busybox ash" busybox ash system/tests/update-feed-test.sh`; `sh fork/tools/tests/release-files-test.sh` (release-build.sh and release-files.sh) |
 | `system/bananad/` | `make -C system/bananad CFLAGS="-O2 -Werror"`; `sudo system/bananad/tests/sleep-test.sh` |
 | `fork/tools/rgds-saves.py` | `python3 -I fork/tools/tests/test_rgds_saves.py` |
 | the image (init, packages, update) | `make rgds-plus`, then `tools/qemu-boot.sh` |
 | kernel, device tree, power, audio, display | all of the above, plus the **hardware checklist** below |
 
-**Hardware checklist.** A PR that can only be proven on the device gets the label `needs-hardware` and a numbered
-list of steps for the owner: what to install, what to do, what to look at, which log files to send back
-(`banana/logs/` on the card). It isn't merged until the owner reports the results in the PR.
+**Hardware checklist.** A PR that can only be proven on the device has a "Hardware checklist" heading in its
+description (PRs are opened with AGit, which can't set labels; the heading is what marks it), with a numbered list of
+steps for the owner: what to install, what to do, what to look at, which log files to send back (`banana/logs/` on the
+card). It isn't merged until the owner reports the results in the PR.
 
 ## Lanes
 
 One agent per lane at a time. Each lane's first PR is a measurement or a reproduction, not a fix.
 
-1. **Release plumbing (do this first).** `system/rootfs/usr/libexec/banana/update` checks
-   `api.github.com/repos/JorreFog/BananaLinux/releases` (`FEED=` line). A build of this OS would offer to "update"
-   itself to upstream BananaOS. Point the feed at the owner's own releases (or switch the check off) before any
-   build is installed. Decide this with the owner, together with how versions are named (`VERSION` is upstream's).
+1. **Release plumbing.** Decided with the owner (2026-11-29): `system/rootfs/usr/libexec/banana/update` asks
+   `voidien/rg-ds-plus`'s GitHub releases, there is no beta channel, and versions are `<BananaOS version>-rgds.<n>`
+   (`VERSION`); while one runs, BananaOS's releases never count. Releases are built from nothing with
+   `fork/tools/release-build.sh` and gathered with `fork/tools/release-files.sh`, then made by hand on GitHub from a tag
+   pushed to Forgejo (FORK.md, "Releases"). Still open: the first release, and the owner's run of the OTA path on the
+   device.
 2. **Saves.** `stock-saves` (on the device) and `fork/tools/rgds-saves.py` (on the PC). The open question is where NNDDSS
    keeps its DS saves, and in what format. Find it from the stock image's vendor and rootfs partitions
    (`research/tools/extract_firmware.py IMG OUT --partition vendor --partition rootfs`, then
