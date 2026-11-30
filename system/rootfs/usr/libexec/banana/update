@@ -43,14 +43,21 @@ VERSION=${BANANA_VERSION:-$(cat /etc/banana/version 2>/dev/null)}
 CUR=${VERSION:-0}      # (rg-ds-plus) the version as a check writes it in .check (current=), for comparing with it
 STATUS=$RUN/update-status
 UPDATES=$DATA/updates
-FEED=${BANANA_UPDATE_FEED:-https://api.github.com/repos/JorreFog/BananaLinux/releases?per_page=10}
+# (rg-ds-plus) this fork's own releases, never BananaOS's (github.com/voidien/rg-ds-plus), and no beta channel: the
+# BananaOS site's test builds are upstream's. A fork version is <the BananaOS version it is based on>-rgds.<n>, and
+# while one runs only releases with such a version count (FORK.md, "Releases")
+FEED=${BANANA_UPDATE_FEED:-https://api.github.com/repos/voidien/rg-ds-plus/releases?per_page=10}
 CHECK=$UPDATES/.check
-BETA_FEED=${BANANA_UPDATE_BETA_FEED:-https://bananaos-cfw.dev/beta/releases.json}
+BETA_FEED=${BANANA_UPDATE_BETA_FEED:-}
 BETA_USER=beta
 BETA=$UPDATES/.beta
 CHOSEN=$UPDATES/.channel      # "github": the beta channel turned off with its password kept
 CHANNEL=github; SRC=GitHub
-[ -s "$BETA" ] && [ "$(cat $CHOSEN 2>/dev/null)" != github ] && { CHANNEL=beta; SRC="the beta server"; FEED=$BETA_FEED; }
+[ -n "$BETA_FEED" ] && [ -s "$BETA" ] && [ "$(cat $CHOSEN 2>/dev/null)" != github ] && { CHANNEL=beta; SRC="the beta server"; FEED=$BETA_FEED; }
+# (rg-ds-plus) a BananaOS beta password already on the card stays there unused, its channel marked off as beta-off
+# does, so that Settings (which reads these two files itself) agrees that GitHub is asked
+[ -z "$BETA_FEED" ] && [ -s "$BETA" ] && [ "$(cat $CHOSEN 2>/dev/null)" != github ] && { echo github > $CHOSEN; } 2>/dev/null
+FORK=; case $VERSION in *-rgds.[0-9]*) FORK=rgds ;; esac      # (rg-ds-plus) a fork version is running
 PARTIAL=$UPDATES/.partial
 DL=$RUN/update-download
 other() { [ "$1" = a ] && echo b || echo a; }
@@ -279,6 +286,7 @@ check)
     [ $CHANNEL = beta ] && { feed=$UPDATES/.feed-beta.json; etag=$UPDATES/.feed-beta.etag; }
     now=$(date +%s); fetched=$(num "$(field fetched)"); checked=$(num "$(field checked)"); err=
     [ "$(lastchan)" = $CHANNEL ] || fetched=     # the other channel's list: asked again
+    [ "$(field current)" = "$CUR" ] || fetched=     # (rg-ds-plus) and another version's (BananaOS's feed, before the fork)
     # GitHub answers 60 questions an hour from one address without an account (a whole household's, behind one
     # router; an unchanged list's 304 counts too when there is no account): the list fetched less than 5 minutes ago
     # is used again, and otherwise it is asked for with its ETag (a 304 is a few hundred bytes, not the 80 KB list)
@@ -335,7 +343,8 @@ check)
     # the releases' names, assets and notes, newest first. grep -o takes each wanted "key": value pair out of the
     # JSON as it comes, whatever its layout: a quote inside a string is \" there, so the notes can't fake a key
     grep -oE '"(tag_name|draft|prerelease|size|browser_download_url|body)": *("([^"\\]|\\.)*"|true|false|[0-9]+)' "$feed" |
-    awk -v board="$BOARD" -v cur="${VERSION:-0}" -v pre="$pre" -v now="$now" -v fetched="$fetched" -v chan=$CHANNEL -v preset="$(conf_get update_prerelease on)" '
+    awk -v board="$BOARD" -v cur="${VERSION:-0}" -v pre="$pre" -v now="$now" -v fetched="$fetched" -v chan=$CHANNEL -v preset="$(conf_get update_prerelease on)" -v fork="$FORK" '
+    # (rg-ds-plus) fork (the -v above): "rgds" while a fork version runs, for the rule in done()
     # versions as 0.4.10 > 0.4.9, and 0.5.0-beta.1 < 0.5.0
     function vcmp(a, b,   x, y, n, m, i, pa, pb, k) {
         sub(/^v/, "", a); sub(/^v/, "", b)
@@ -378,6 +387,8 @@ check)
         if (draft == "true") { tag = ""; return }
         if (prerel == "true" && pre != "on") { skippedpre++; tag = ""; return }
         if (pkg == "") { if (other) wrong++; tag = ""; return }
+        # (rg-ds-plus) on a fork version, a BananaOS release (or a version the fork'"'"'s numbering can'"'"'t place) never counts
+        if (fork == "rgds" && ver !~ /^[0-9]+(\.[0-9]+)*-rgds\.[0-9]+$/) { notfork++; tag = ""; return }
         if (sums == "") { nosums++; tag = ""; return }
         # on the beta channel a test version without a suffix is the first beta of it (0.5.0 = 0.5.0-beta.1, before
         # 0.5.0-beta.2): the first 0.5.0 beta was published as plain 0.5.0
@@ -412,6 +423,7 @@ check)
         printf "state=%s\nchecked=%s\nfetched=%s\nboard=%s\ncurrent=%s\nprerelease_setting=%s\nchannel=%s\n", state, now, fetched, board, cur, preset, chan
         if (best != "") printf "latest=%s\ntag=%s\nprerelease=%d\nfile=%s\nurl=%s\nsize=%s\nsums=%s\nnotes=%s\n", bver, best, bpre, bpkg, burl, bsize + 0, bsums, bnotes
         printf "skipped_other_board=%d\nskipped_prerelease=%d\nskipped_no_sums=%d\n", wrong, skippedpre, nosums
+        if (fork != "") printf "skipped_not_rgds=%d\n", notfork     # (rg-ds-plus)
     }' > $CHECK.new && mv -f $CHECK.new $CHECK || { echo "update: can't write $CHECK" >&2; exit 1; }
     cat $CHECK
     ;;
@@ -428,6 +440,9 @@ download)
     [ "$(field current)" = "$CUR" ] || dfail "that check was made on version $(field current), this is $CUR: Check for updates again"
     case $F in banana-"$BOARD"-*.update.tar) ;; *) dfail "the release's package has an odd name ($F)" ;; esac
     case $F in */*|.*) dfail "the release's package has an odd name ($F)" ;; esac
+    # (rg-ds-plus) on a fork version, only a fork version's package is fetched, whatever .check says
+    [ -z "$FORK" ] || { v=${F#banana-"$BOARD"-}; v=${v%.update.tar}; printf '%s\n' "$v" | grep -Eqx '[0-9]+(\.[0-9]+)*-rgds\.[0-9]+'; } ||
+        dfail "the release's package ($F) isn't a version of this fork's: Check for updates again"
     # what an earlier download of another version left goes
     for f in "$PARTIAL"/*; do [ -e "$f" ] && [ "${f##*/}" != "$F" ] && rm -f "$f"; done
     T=$PARTIAL/$F
@@ -478,6 +493,8 @@ download)
     echo "$UPDATES/$F"
     ;;
 beta-login)
+    # (rg-ds-plus) no beta channel: nothing is read, written or asked
+    [ -n "$BETA_FEED" ] || { echo "this build has no beta channel (its updates are rg-ds-plus releases from GitHub)"; exit 1; }
     # the password from stdin, into a curl config file made only for the owner (the card's exFAT keeps no modes: on
     # the card it is as private as banana/wifi.conf), asked of the site with it, and kept only when the site says yes
     IFS= read -r pw || [ -n "$pw" ] || { echo "update: no password given" >&2; exit 2; }
@@ -504,6 +521,7 @@ beta-off)
     echo off
     ;;
 beta-on)
+    [ -n "$BETA_FEED" ] || { echo "this build has no beta channel"; exit 1; }      # (rg-ds-plus)
     [ -s "$BETA" ] || { echo "no password"; exit 4; }
     rm -f $CHOSEN; sync
     echo ok
